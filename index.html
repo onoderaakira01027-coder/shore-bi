@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SHORE BI — 関東ショア釣行コパイロット</title>
+  <meta name="description" content="大洗・館山エリアのピンポイント14日間ライブ比較（風裏・波裏・潮汐・ボウズ逃れ）＆現地3点チェック・Antigravity AI作戦連携ボード" />
+  <meta name="theme-color" content="#0a6c86" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@600;700;800&family=JetBrains+Mono:wght@600;700;800&family=Noto+Sans+JP:wght@400;500;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-row">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">BI</div>
+          <div>
+            <h1 class="brand-title">SHORE BI</h1>
+            <p class="brand-sub">関東ショア釣行コパイロット（ライブ予報 ＆ AI作戦連携）</p>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <span id="liveStatus" class="status-chip">
+            <span class="status-dot"></span>
+            <span id="liveStatusText">予報読込中...</span>
+          </span>
+          <button id="btnRefresh" type="button" class="icon-btn" title="Open-Meteoから最新予報を再取得">↻ 最新取得</button>
+          <button id="btnTheme" type="button" class="icon-btn" title="ライト／ダーク切替">🌙 暗転</button>
+        </div>
+      </div>
+
+      <div class="controls-bar">
+        <div id="areaPills" class="area-pills" role="tablist" aria-label="エリア選択"></div>
+        <div class="select-wrap">
+          <label for="fishSelect">狙い</label>
+          <select id="fishSelect" class="field-select"></select>
+        </div>
+      </div>
+    </div>
+
+    <nav class="tabs-bar" aria-label="画面切替">
+      <div class="tabs-inner">
+        <button type="button" class="tab-btn active" data-tab="calendar">
+          <span aria-hidden="true">📅</span><span>いつ行く？</span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="ranking">
+          <span aria-hidden="true">🏆</span><span>どこ行く？</span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="onsite">
+          <span aria-hidden="true">✅</span><span>現地チェック</span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="intel">
+          <span aria-hidden="true">📝</span><span>裏取り・ログ</span>
+        </button>
+      </div>
+    </nav>
+  </header>
+
+  <main class="container">
+    <div id="loadingState" class="loading-state">
+      <div class="spinner"></div>
+      <div id="loadingText">Open-Meteoから最新14日間予報を取得しています...</div>
+    </div>
+
+    <section id="tab-calendar" class="tab-panel active" hidden></section>
+    <section id="tab-ranking" class="tab-panel" hidden></section>
+    <section id="tab-onsite" class="tab-panel" hidden></section>
+    <section id="tab-intel" class="tab-panel" hidden></section>
+
+    <footer class="disclaimer">
+      ※ 気象・海象は Open-Meteo ライブ予報、潮位は4分潮概算モデル（±15〜25cm誤差あり）を使用しています。地磯・干潟では必ず気象庁公式潮位表・最新の現地立入禁止看板をご確認ください。第2週（8〜14日目）は波高・うねり・水温が未反映の長期目安です。
+    </footer>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <div id="promptModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-sheet">
+      <div class="topbar-row">
+        <h2 id="modalTitle" class="section-title">💬 Antigravity AI 相談プロンプト</h2>
+        <button id="btnCloseModal" type="button" class="icon-btn">✕ 閉じる</button>
+      </div>
+      <p class="section-desc">下のテキストをそのままAntigravityのチャットに貼り付けると、この条件に合わせた仕掛け・時合・移動プランを即アドバイスします。</p>
+      <textarea id="modalTextarea" class="modal-textarea" readonly></textarea>
+      <div class="topbar-row">
+        <span class="brand-sub">※ クリップボードにも自動コピー済みです</span>
+        <button id="btnCopyAgain" type="button" class="btn btn-primary btn-sm">📋 もう一度コピー</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
