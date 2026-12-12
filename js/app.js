@@ -1,22 +1,60 @@
-import { FISH_MASTERS, FISH_MAP, fetchGroupForecast, buildTacticalAdvice } from './scoring.js';
+import { FISH_MASTERS, FISH_MAP, fetchGroupForecast, buildTacticalAdvice, weatherInfo } from './scoring.js';
 
-const SPOT_COLORS = ['#0a6c86', '#d97706', '#0d7a5f', '#2563eb', '#e11d48', '#475569', '#059669', '#0284c7'];
+const SPOT_COLORS_LIGHT = ['#09637c', '#c2610c', '#0b6e55', '#1d4ed8', '#be123c', '#475569', '#059669', '#0284c7'];
+const SPOT_COLORS_DARK  = ['#38bdf8', '#fbbf24', '#34d399', '#818cf8', '#fb7185', '#cbd5e1', '#2dd4bf', '#60a5fa'];
 const WD = ['日', '月', '火', '水', '木', '金', '土'];
 
 const TIME_WINDOWS = {
   all:       { label: '終日（0〜23時）',      short: '終日',     start: 0,  end: 23 },
+  dawn:      { label: '深夜〜朝（2〜8時）',    short: '2〜8時',   start: 2,  end: 8  },
   morning:   { label: '朝〜午前（5〜11時）',   short: '5〜11時',  start: 5,  end: 11 },
   daytime:   { label: '日中（9〜16時）',      short: '9〜16時',  start: 9,  end: 16 },
   afternoon: { label: '午後〜夕（13〜19時）',  short: '13〜19時', start: 13, end: 19 },
   night:     { label: '夜釣り（18〜23時）',    short: '18〜23時', start: 18, end: 23 },
 };
 
+const QUICK_FISH_CHIPS = ['カサゴ', 'メバル', 'ハゼ', 'アジ', 'イワシ', 'シロギス', 'カレイ', 'ドンコ', 'クロダイ', 'シーバス', 'ヒラメ', 'アオリイカ', '青物', 'フグ・ベラ'];
+const QUICK_RIG_CHIPS = ['足元胴突き(青イソメ)', 'ちょい投げ(青イソメ)', 'サビキ＋アミ姫', 'アジング/ライトワーム', 'サーフルアー', 'エギング', '泳がせ釣り'];
+const LOCAL_LOGS_KEY = 'shore_bi_local_logs_v1';
+const CHECK_STATE_KEY = 'shore_bi_onsite_checks_v1';
+
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? '')
   .replace(/&/g, '&amp;')
   .replace(/</g, '&lt;')
   .replace(/>/g, '&gt;')
-  .replace(/"/g, '&quot;');
+  .replace(/"/g, '&quot;')
+  .replace(/'/g, '&#39;');
+
+function lsGet(key, fallback = null) {
+  try {
+    const v = localStorage.getItem(key);
+    return v !== null ? v : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function lsSet(key, val) {
+  try {
+    localStorage.setItem(key, val);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function getSpotColor(idx) {
+  const dark = document.documentElement.dataset.theme === 'dark';
+  const palette = dark ? SPOT_COLORS_DARK : SPOT_COLORS_LIGHT;
+  return palette[idx % palette.length];
+}
+
+function getJstNowParts() {
+  const j = new Date(Date.now() + 9 * 3600000);
+  const dateKey = `${j.getUTCFullYear()}-${String(j.getUTCMonth() + 1).padStart(2, '0')}-${String(j.getUTCDate()).padStart(2, '0')}`;
+  return { dateKey, hour: j.getUTCHours() };
+}
 
 const app = {
   spotsMaster: null,
@@ -27,26 +65,136 @@ const app = {
 
   groupKey: 'oarai',
   fish: 'bouzu_escape',
-  timeWindow: 'all', // 'all' | 'morning' | 'daytime' | 'afternoon' | 'night' | 'custom'
+  timeWindow: 'all',
   customStart: 6,
   customEnd: 12,
 
   tab: 'calendar',
-  weekView: 1, // 1 or 2
+  weekView: 1,
   dayIdx: 0,
   hour: 6,
-  hourlyViewMode: 'heatmap', // 'heatmap' | 'chart'
-  hourlySpan: 'day12',       // 'all2h' | 'day12' (4-15h) | 'pm12' (12-23h)
+  hourlyViewMode: 'heatmap',
+  hourlySpan: 'day12',
   hiddenSpots: new Set(),
+  isLoading: false,
 
   checkSpotId: null,
-  checkSafety: null, // 'ok' | 'ng'
-  checkWater: null,  // 'good' | 'muddy'
-  checkBait: null,   // 'yes' | 'no'
+  checkSafety: null,
+  checkWater: null,
+  checkBait: null,
+
+  // Quick log modal state
+  qlHit: true,
+  qlFishes: new Set(),
+  qlRigs: new Set(),
+  qlSpotId: null,
 };
 
 // ============================================================================
-// Utilities & Time-Window Dynamic Scoring
+// Merged Logs (Server JSON + Local Quick Logs, Always Descending by Date)
+// ============================================================================
+
+function loadLocalLogs() {
+  try {
+    const raw = lsGet(LOCAL_LOGS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalLog(entry) {
+  const cur = loadLocalLogs();
+  const next = [entry, ...cur.filter((x) => x.id !== entry.id)];
+  lsSet(LOCAL_LOGS_KEY, JSON.stringify(next));
+}
+
+function getAllLogsForGroup(groupKey = app.groupKey) {
+  const server = Array.isArray(app.logsMaster?.logs) ? app.logsMaster.logs : [];
+  const local = loadLocalLogs();
+  const seen = new Set();
+  const merged = [];
+  for (const item of [...local, ...server]) {
+    if (!item) continue;
+    const key = item.id || `${item.date}_${item.spotId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (!item.group || item.group === groupKey) merged.push(item);
+  }
+  return merged.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+}
+
+function formatSpotRecordBadge(spLogs) {
+  if (!spLogs || spLogs.length === 0) return '';
+  const total = spLogs.length;
+  const wins = spLogs.filter((l) => Array.isArray(l.catches) && l.catches.length > 0).length;
+  const latest = spLogs[0];
+  const hasCatch = Array.isArray(latest.catches) && latest.catches.length > 0;
+  const catchTxt = hasCatch
+    ? latest.catches.map((c) => `${c.fish}${c.count ? '×' + c.count : ''}`).slice(0, 2).join('・')
+    : 'ボウズ/調査';
+  if (wins > 0) {
+    return `<div class="badge badge-prime" style="align-self:flex-start;">🎣 実績 ${total}戦${wins}勝（直近 ${esc(latest.date)}: ${esc(catchTxt)}）</div>`;
+  }
+  return `<div class="badge badge-tag" style="align-self:flex-start;">📝 記録${total}件（直近 ${esc(latest.date)}: ${esc(catchTxt)}）</div>`;
+}
+
+// ============================================================================
+// Persistent 3-Point On-Site Check Storage
+// ============================================================================
+
+function loadCheckState(dateKey, spotId) {
+  try {
+    const raw = lsGet(CHECK_STATE_KEY);
+    const map = raw ? JSON.parse(raw) : {};
+    const entry = map[`${dateKey}_${spotId}`];
+    if (entry) {
+      app.checkSafety = entry.safety || null;
+      app.checkWater = entry.water || null;
+      app.checkBait = entry.bait || null;
+      return;
+    }
+  } catch {
+    // ignore
+  }
+  app.checkSafety = null;
+  app.checkWater = null;
+  app.checkBait = null;
+}
+
+function persistCheckState() {
+  if (!app.forecast || !app.checkSpotId) return;
+  const dk = app.forecast.dates[app.dayIdx];
+  try {
+    const raw = lsGet(CHECK_STATE_KEY);
+    const map = raw ? JSON.parse(raw) : {};
+    map[`${dk}_${app.checkSpotId}`] = {
+      safety: app.checkSafety,
+      water: app.checkWater,
+      bait: app.checkBait,
+      ts: Date.now(),
+    };
+    // Keep only latest 30 entries
+    const entries = Object.entries(map).sort((a, b) => (b[1].ts || 0) - (a[1].ts || 0)).slice(0, 30);
+    lsSet(CHECK_STATE_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    // ignore
+  }
+}
+
+function selectDayAndSpot(dayIdx, spotId = null, hour = null) {
+  app.dayIdx = Math.max(0, Math.min((app.forecast?.dates.length || 1) - 1, dayIdx));
+  const wTop = getDayWinner(app.dayIdx);
+  app.checkSpotId = spotId || (wTop ? wTop.spot.id : app.forecast?.spots[0]?.id || null);
+  app.hour = hour !== null ? hour : (wTop ? wTop.sum.bestHour : 6);
+  if (app.forecast && app.checkSpotId) {
+    loadCheckState(app.forecast.dates[app.dayIdx], app.checkSpotId);
+  }
+}
+
+// ============================================================================
+// Utilities & Time-Window Dynamic Scoring (with B-3 Safety + Wraparound)
 // ============================================================================
 
 function fmtDate(dk) {
@@ -65,19 +213,22 @@ function fmtDate(dk) {
 
 function getActiveWindow() {
   if (app.timeWindow === 'custom') {
-    const start = Math.min(app.customStart, app.customEnd);
-    const end = Math.max(app.customStart, app.customEnd);
+    const start = Math.max(0, Math.min(23, Math.trunc(app.customStart)));
+    const end = Math.max(0, Math.min(23, Math.trunc(app.customEnd)));
+    const wraps = start > end;
     return {
       isAll: start === 0 && end === 23,
+      wraps,
       start,
       end,
-      label: `指定（${start}〜${end}時）`,
-      short: `${start}〜${end}時`,
+      label: wraps ? `指定（${start}時〜翌${end}時）` : `指定（${start}〜${end}時）`,
+      short: wraps ? `${start}〜翌${end}時` : `${start}〜${end}時`,
     };
   }
-  const preset = TIME_WINDOWS[app.timeWindow] || TIME_WINDOWS.all;
+  const preset = Object.hasOwn(TIME_WINDOWS, app.timeWindow) ? TIME_WINDOWS[app.timeWindow] : TIME_WINDOWS.all;
   return {
     isAll: app.timeWindow === 'all',
+    wraps: false,
     start: preset.start,
     end: preset.end,
     label: preset.label,
@@ -86,6 +237,7 @@ function getActiveWindow() {
 }
 
 function isHourInWindow(h, win = getActiveWindow()) {
+  if (win.wraps) return h >= win.start || h <= win.end;
   return h >= win.start && h <= win.end;
 }
 
@@ -111,6 +263,20 @@ function heatToneClass(score, hr) {
   if (score >= 56) return 'hm-tone-go';
   if (score >= 42) return 'hm-tone-warn';
   return 'hm-tone-low';
+}
+
+function windArrowHtml(windDir, castBearing, windRel) {
+  // Visual arrow showing wind travel direction relative to angler facing sea (top = sea/castBearing)
+  const relAngle = (((windDir + 180 - castBearing) % 360) + 360) % 360;
+  const cls = windRel >= 130 ? 'wind-arrow-tail' : windRel <= 50 ? 'wind-arrow-head' : 'wind-arrow-cross';
+  const title = windRel >= 130 ? '追い風（背中→海）' : windRel <= 50 ? '向かい風（海→正面）' : '横風';
+  return `<span class="wind-arrow ${cls}" title="${title}"><svg width="12" height="12" viewBox="0 0 12 12" style="transform:rotate(${Math.round(relAngle)}deg);"><path d="M6 1L10 9.5L6 7.5L2 9.5Z" fill="currentColor"/></svg></span>`;
+}
+
+function pressureArrow(change3h) {
+  if (change3h <= -1.2) return '気圧↘';
+  if (change3h >= 1.2) return '気圧↗';
+  return '気圧→';
 }
 
 function formatGoodBands(hourly, fish, threshold = 62) {
@@ -139,20 +305,49 @@ function evalSpotInWindow(spot, dayIdx, fish = app.fish) {
   const base = dayObj.summaries[fish];
   const win = getActiveWindow();
   const hourly = dayObj.hourly || [];
-  const inWin = hourly.filter((hr) => isHourInWindow(hr.h, win));
-  const targetHrs = inWin.length ? inWin : hourly;
+  if (hourly.length === 0) {
+    return {
+      ...base,
+      peakScore: 0,
+      avgScore: 0,
+      displayScore: 0,
+      goodBands: [],
+      goodBandsWin: [],
+      windowShort: win.short,
+      isWindowed: !win.isAll,
+    };
+  }
+
+  // Support overnight wraparound by pulling next day's 0..end hours if available
+  let targetHrs = [];
+  if (win.wraps) {
+    const tonight = hourly.filter((hr) => hr.h >= win.start);
+    const nextDay = spot.days[dayIdx + 1]?.hourly || [];
+    const nextMorning = nextDay.filter((hr) => hr.h <= win.end);
+    targetHrs = [...tonight, ...nextMorning];
+  } else {
+    targetHrs = hourly.filter((hr) => hr.h >= win.start && hr.h <= win.end);
+  }
+  if (!targetHrs.length) targetHrs = hourly;
 
   let peakHr = targetHrs[0];
   let peakScore = -1;
   let sumScore = 0;
-  let safeCount = 0;
   let dangerCount = 0;
+  let warnCount = 0;
+  let waveMissingCount = 0;
+  const dangerAlertsSet = new Set();
 
   for (const hr of targetHrs) {
     const sc = effScoreAt(hr, fish);
     sumScore += sc;
-    if (hr.danger) dangerCount++;
-    else safeCount++;
+    if (hr.danger) {
+      dangerCount++;
+      (hr.alerts || []).forEach((a) => dangerAlertsSet.add(`${String(hr.h).padStart(2, '0')}時:${a}`));
+    } else if (hr.warn) {
+      warnCount++;
+    }
+    if (dayObj.tier === 'week1' && hr.effWave === null) waveMissingCount++;
     if (sc > peakScore) {
       peakScore = sc;
       peakHr = hr;
@@ -178,30 +373,38 @@ function evalSpotInWindow(spot, dayIdx, fish = app.fish) {
 
   const tier = dayObj.tier;
   const fishId = fish === 'best' ? peakHr.bestFishId : fish;
-  const allDanger = safeCount === 0 || dangerCount >= Math.ceil(targetHrs.length * 0.75);
-  const scoreForVerdict = avgScore;
+  const waveMissingRatio = waveMissingCount / targetHrs.length;
+  const majorityDanger = dangerCount >= Math.ceil(targetHrs.length * 0.5);
+  const anyDanger = dangerCount > 0;
+  const anyWarn = warnCount > 0 || peakHr.warn;
 
   let verdict, label;
   if (tier === 'week2') {
-    if (allDanger || peakHr.danger) { verdict = 'nogo'; label = '× 荒天予想'; }
-    else if (peakHr.warn) { verdict = 'caution'; label = '△ 天気注意'; }
-    else if (scoreForVerdict >= 70) { verdict = 'go_prime'; label = '☆ 時間帯◎'; }
-    else if (scoreForVerdict >= 54) { verdict = 'go'; label = '○ 時間帯○'; }
+    if (majorityDanger || peakHr.danger) { verdict = 'nogo'; label = '× 荒天予想'; }
+    else if (anyDanger) { verdict = 'caution'; label = '△ 危険時間あり'; }
+    else if (anyWarn) { verdict = 'caution'; label = '△ 天気注意'; }
+    else if (avgScore >= 70 && peakHr.rawWind <= 7) { verdict = 'go_prime'; label = '☆ 時間帯◎'; }
+    else if (avgScore >= 54) { verdict = 'go'; label = '○ 時間帯○'; }
     else { verdict = 'caution'; label = '△ 渋め目安'; }
   } else {
-    if (allDanger || peakHr.danger) { verdict = 'nogo'; label = '× 中止推奨'; }
-    else if (peakHr.warn) { verdict = 'caution'; label = '△ 注意'; }
-    else if (scoreForVerdict >= 70) { verdict = 'go_prime'; label = '◎ 狙い目'; }
-    else if (scoreForVerdict >= 54) { verdict = 'go'; label = '○ 成立'; }
+    if (waveMissingRatio >= 0.8) { verdict = 'nogo'; label = '× 海象不明'; }
+    else if (majorityDanger || peakHr.danger) { verdict = 'nogo'; label = '× 中止推奨'; }
+    else if (anyDanger) { verdict = 'caution'; label = '△ 危険時間あり'; }
+    else if (anyWarn) { verdict = 'caution'; label = '△ 注意'; }
+    else if (avgScore >= 70) { verdict = 'go_prime'; label = '◎ 狙い目'; }
+    else if (avgScore >= 54) { verdict = 'go'; label = '○ 成立'; }
     else { verdict = 'caution'; label = '△ 渋め'; }
   }
 
   const windRelLabel = peakHr.windRel >= 130 ? '追い風' : peakHr.windRel <= 50 ? '向かい風' : '横風';
   const tags = [];
-  if (peakHr.windSheltered && peakHr.rawWind >= 4) tags.push('風裏◎');
+  if (peakHr.windSheltered && peakHr.rawWind >= 4 && (spot.windShelterFactor ?? 0.72) <= 0.80) tags.push('風裏◎');
   if (windRelLabel === '追い風' && peakHr.effWind >= 3) tags.push('追い風');
-  if (spot.waveShelterFactor <= 0.65 && peakHr.rawWave !== null && peakHr.rawWave >= 1.2) tags.push('波裏◎');
+  if (spot.waveShelterFactor <= 0.65 && !peakHr.waveExposed && peakHr.rawWave !== null && peakHr.rawWave >= 1.2) tags.push('波裏◎');
   if (peakHr.maz) tags.push('マヅメ');
+  if (anyDanger) tags.push('危険時間あり');
+
+  const aggAlerts = Array.from(new Set([...(peakHr.alerts || []), ...dangerAlertsSet])).slice(0, 4);
 
   return {
     score: avgScore,
@@ -213,17 +416,26 @@ function evalSpotInWindow(spot, dayIdx, fish = app.fish) {
     bestHour: peakHr.h,
     fishId,
     fishShort: FISH_MAP[fishId]?.short || fishId,
+    airTemp: peakHr.airTemp,
+    feelsLike: peakHr.feelsLike,
+    weatherCode: peakHr.weatherCode,
+    precip1h: peakHr.precip1h,
+    pressureChange3h: peakHr.pressureChange3h,
     effWind: peakHr.effWind,
     rawWind: peakHr.rawWind,
+    windGust: peakHr.windGust,
+    windDir: peakHr.windDir,
     windDirJa: peakHr.windDirJa,
     windRelLabel,
     windSheltered: peakHr.windSheltered,
     effWave: peakHr.effWave,
     rawWave: peakHr.rawWave,
+    waveExposed: peakHr.waveExposed,
     seaTemp: peakHr.seaTemp,
     tideName: peakHr.tideName,
     tags,
-    alerts: peakHr.alerts,
+    alerts: aggAlerts,
+    advisories: peakHr.advisories || [],
     goodBands: goodBandsAll,
     goodBandsWin,
     windowShort: win.short,
@@ -255,15 +467,20 @@ function getRankedForDay(dayIdx, fish = app.fish) {
   return app.forecast.spots
     .map((sp, idx) => ({
       spot: sp,
-      color: SPOT_COLORS[idx % SPOT_COLORS.length],
+      color: getSpotColor(idx),
       sum: evalSpotInWindow(sp, dayIdx, fish),
     }))
-    .sort((a, b) => (b.sum.displayScore - a.sum.displayScore) || (b.sum.peakScore - a.sum.peakScore));
+    .sort((a, b) => {
+      // Never let 'nogo' outrank safe spots!
+      const aNo = a.sum.verdict === 'nogo' ? 1 : 0;
+      const bNo = b.sum.verdict === 'nogo' ? 1 : 0;
+      if (aNo !== bNo) return aNo - bNo;
+      return (b.sum.displayScore - a.sum.displayScore) || (b.sum.peakScore - a.sum.peakScore);
+    });
 }
 
 function getDayWinner(dayIdx, fish = app.fish) {
-  const ranked = getRankedForDay(dayIdx, fish);
-  return ranked[0] || null;
+  return getRankedForDay(dayIdx, fish)[0] || null;
 }
 
 let toastTimer = null;
@@ -288,6 +505,9 @@ async function copyPrompt(text, modalTitle = '💬 Antigravity AI 相談プロ�
 
   $('modalTitle').textContent = modalTitle;
   $('modalTextarea').value = text;
+  $('promptModalStatus').textContent = copied
+    ? '※ クリップボードへコピー済みです'
+    : '※ 自動コピーできなかったため、下の「コピーする」か長押しでコピーしてください';
 
   if (copied) {
     showToast('コピーしました！Antigravityに貼り付けて相談できます');
@@ -307,14 +527,18 @@ function buildAdvicePrompt({ dayIdx, spotId = null, includeOnsite = false }) {
   const main = spotId ? (ranked.find((r) => r.spot.id === spotId) || ranked[0]) : ranked[0];
   const backup = ranked.find((r) => r.spot.id !== main.spot.id && r.sum.verdict !== 'nogo');
   const s = main.sum;
-  const tideName = app.forecast.spots[0].days[dayIdx].tideName;
-  const waveTxt = s.effWave !== null ? `実効${s.effWave}m (沖${s.rawWave}m)` : '長期目安（7日前から反映）';
+  const dayObj = main.spot.days[dayIdx];
+  const waveTxt = s.effWave !== null ? `実効${s.effWave}m (沖${s.rawWave}m${s.waveExposed ? '・正面波' : ''})` : '長期目安（7日前から反映）';
   const tempTxt = s.seaTemp !== null ? `${s.seaTemp}℃` : '長期目安';
+  const airTxt = s.airTemp !== null ? `気温${s.airTemp}℃(体感${s.feelsLike ?? s.airTemp}℃)` : '';
+  const wx = weatherInfo(s.weatherCode);
+  const tideStr = (dayObj.tideExtrema || []).map((e) => `${e.type === 'high' ? '満' : '干'}${e.time}(${e.cm}cm)`).join(' / ');
 
-  // Include hour-by-hour trend across the selected window (or daytime 5..19 if 'all')
   const trendStart = win.isAll ? 5 : win.start;
   const trendEnd = win.isAll ? 19 : win.end;
-  const hourly = main.spot.days[dayIdx].hourly.filter((hr) => hr.h >= trendStart && hr.h <= trendEnd);
+  const hourly = win.wraps
+    ? [...dayObj.hourly.filter((hr) => hr.h >= win.start), ...(main.spot.days[dayIdx + 1]?.hourly || []).filter((hr) => hr.h <= win.end)]
+    : dayObj.hourly.filter((hr) => hr.h >= trendStart && hr.h <= trendEnd);
   const step = hourly.length > 10 ? 2 : 1;
   const trendLine = hourly
     .filter((_, idx) => idx % step === 0)
@@ -324,20 +548,42 @@ function buildAdvicePrompt({ dayIdx, spotId = null, includeOnsite = false }) {
   const lines = [
     '[SHORE-BI-ADVICE]',
     `エリア: ${app.forecast.title}`,
-    `日程: ${dk}(${f.wd}) / ${tideName} (${isW2 ? '第2週・長期目安' : '第1週・精密予報'})`,
+    `日程: ${dk}(${f.wd}) / ${dayObj.tideName} (${isW2 ? '第2週・長期目安' : '第1週・精密予報'})`,
+    `日の出/日没: ${dayObj.sunriseStr} / ${dayObj.sunsetStr} | 満干潮: ${tideStr || '-'}`,
     `行ける時間帯: ${win.label}`,
     `ターゲット: ${getFishLabel(app.fish)}`,
     `注目スポット: ${main.spot.name}（${s.isWindowed ? `時間帯平均${s.avgScore}点 / 最大${s.peakScore}点` : `${s.score}点`} / ${s.label}）`,
+    `・天気/気温: ${wx.icon}${wx.label}(雨${s.precip1h}mm/h) ${airTxt}`,
     `・時間帯ピーク: ${String(s.bestHour).padStart(2, '0')}:00前後（最有力: ${s.fishShort}）`,
     `・好調帯(62点以上): ${s.goodBandsWin.length ? s.goodBandsWin.join('・') : 'ピーク中心'}`,
     `・時間別推移: ${trendLine}`,
-    `・ピーク時風: ${s.windDirJa} 実効${s.effWind}m/s（外気${s.rawWind}m/s・${s.windRelLabel}${s.windSheltered ? '・風裏◎' : ''}）`,
+    `・ピーク時風: ${s.windDirJa} 実効${s.effWind}m/s（外気${s.rawWind}m/s・突風${s.windGust ?? '-'}m/s・${s.windRelLabel}${s.windSheltered ? '・風裏' : ''}）`,
     `・波/水温: ${waveTxt} / 水温 ${tempTxt}`,
     `・規制メモ: ${main.spot.regulationNote}`,
   ];
 
+  if (s.alerts?.length) lines.push(`・安全警告: ${s.alerts.join(' / ')}`);
+
   if (backup) {
     lines.push(`次点バックアップ: ${backup.spot.name}（${backup.sum.isWindowed ? `平均${backup.sum.avgScore}点/最大${backup.sum.peakScore}点` : `${backup.sum.score}点`} / ピーク${String(backup.sum.bestHour).padStart(2, '0')}:00 / ${backup.sum.windDirJa}${backup.sum.effWind}m）`);
+  }
+
+  // Auto-attach registered tackle
+  const tackle = app.tackleMaster || {};
+  const rodTxt = (tackle.rods || []).map((r) => (typeof r === 'string' ? r : `${r.name}${r.spec ? '(' + r.spec + ')' : ''}`)).join(' / ');
+  const reelTxt = (tackle.reels || []).map((r) => (typeof r === 'string' ? r : `${r.name}${r.line ? '[' + r.line + ']' : ''}`)).join(' / ');
+  if (rodTxt || reelTxt || tackle.rigsAndLures?.length) {
+    lines.push(`手持ちタックル: 竿=${rodTxt || '未登録'} | リール=${reelTxt || '未登録'} | 仕掛け=${(tackle.rigsAndLures || []).join('、') || '未登録'}`);
+  }
+
+  // Auto-attach recent fishing logs for this spot
+  const spLogs = getAllLogsForGroup().filter((l) => l.spotId === main.spot.id).slice(0, 2);
+  if (spLogs.length) {
+    const logSummary = spLogs.map((l) => {
+      const ct = (l.catches || []).map((c) => `${c.fish}${c.count ? '×' + c.count : ''}`).join('・') || 'ボウズ';
+      return `${l.date}[${ct}/${(l.rigsUsed || []).join('・') || '-'}]`;
+    }).join(' ; ');
+    lines.push(`この場所の過去ログ: ${logSummary}`);
   }
 
   if (includeOnsite) {
@@ -350,7 +596,7 @@ function buildAdvicePrompt({ dayIdx, spotId = null, includeOnsite = false }) {
   lines.push('');
   lines.push(includeOnsite
     ? '今の現地状況を踏まえて、このまま続行すべきか／仕掛けをどう変えるか／次点スポットへ移動すべきかアドバイスください！'
-    : 'この行ける時間帯と時間別のスコア変化を踏まえて、狙い方の組み立て・おすすめ仕掛け（ボウズ逃れ保険込み）・渋い時間帯の過ごし方／移動判断をアドバイスください！');
+    : 'この行ける時間帯・時間別の推移・手持ちタックルを踏まえて、具体的な狙い方・おすすめ仕掛け（ボウズ逃れ保険込み）・渋い時間の過ごし方をアドバイスください！');
 
   return lines.join('\n');
 }
@@ -366,19 +612,21 @@ function syncUrlParams() {
   } else {
     url.searchParams.delete('tw');
   }
+  if (app.tab !== 'calendar') {
+    url.searchParams.set('tab', app.tab);
+  } else {
+    url.searchParams.delete('tab');
+  }
   if (app.forecast && app.forecast.dates[app.dayIdx]) {
     url.searchParams.set('day', app.forecast.dates[app.dayIdx]);
   }
   window.history.replaceState({}, '', url);
-  try {
-    localStorage.setItem('shore_bi_pref_group', app.groupKey);
-    localStorage.setItem('shore_bi_pref_fish', app.fish);
-    localStorage.setItem('shore_bi_pref_tw', app.timeWindow);
-    localStorage.setItem('shore_bi_pref_tw_start', String(app.customStart));
-    localStorage.setItem('shore_bi_pref_tw_end', String(app.customEnd));
-  } catch {
-    // ignore
-  }
+
+  lsSet('shore_bi_pref_group', app.groupKey);
+  lsSet('shore_bi_pref_fish', app.fish);
+  lsSet('shore_bi_pref_tw', app.timeWindow);
+  lsSet('shore_bi_pref_tw_start', String(app.customStart));
+  lsSet('shore_bi_pref_tw_end', String(app.customEnd));
 }
 
 function switchTab(tabName) {
@@ -391,6 +639,7 @@ function switchTab(tabName) {
     sec.classList.toggle('active', active);
     sec.hidden = !active;
   });
+  syncUrlParams();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
@@ -407,12 +656,14 @@ function renderControls() {
 
   $('areaPills').querySelectorAll('button[data-group]').forEach((btn) => {
     btn.onclick = () => {
-      if (btn.dataset.group !== app.groupKey) {
+      if (btn.dataset.group !== app.groupKey && !app.isLoading) {
+        const prevGroup = app.groupKey;
         app.groupKey = btn.dataset.group;
         app.dayIdx = 0;
         app.checkSpotId = null;
         app.hiddenSpots.clear();
-        loadForecast({ forceRefresh: false });
+        renderControls();
+        loadForecast({ forceRefresh: false, fallbackGroup: prevGroup, applyUrlDay: false });
       }
     };
   });
@@ -430,7 +681,6 @@ function renderControls() {
     renderAll();
   };
 
-  // Time window controls
   const twSel = $('timeWindowSelect');
   const customWrap = $('customTimeWrap');
   const startSel = $('customStartHour');
@@ -449,13 +699,12 @@ function renderControls() {
 
   const onTimeChange = () => {
     const win = getActiveWindow();
-    if (app.hour < win.start || app.hour > win.end) {
+    if (!isHourInWindow(app.hour, win)) {
       const w = getDayWinner(app.dayIdx);
       app.hour = w ? w.sum.bestHour : win.start;
     }
-    // Auto-select most helpful heatmap span for the chosen window
-    if (win.end <= 15 && win.start >= 4) app.hourlySpan = 'day12';
-    else if (win.start >= 12) app.hourlySpan = 'pm12';
+    if (!win.wraps && win.end <= 15 && win.start >= 4) app.hourlySpan = 'day12';
+    else if (!win.wraps && win.start >= 12) app.hourlySpan = 'pm12';
     else app.hourlySpan = 'all2h';
 
     syncUrlParams();
@@ -469,18 +718,10 @@ function renderControls() {
   };
   startSel.onchange = () => {
     app.customStart = Number(startSel.value);
-    if (app.customStart > app.customEnd) {
-      app.customEnd = app.customStart;
-      endSel.value = String(app.customEnd);
-    }
     onTimeChange();
   };
   endSel.onchange = () => {
     app.customEnd = Number(endSel.value);
-    if (app.customEnd < app.customStart) {
-      app.customStart = app.customEnd;
-      startSel.value = String(app.customStart);
-    }
     onTimeChange();
   };
 }
@@ -488,6 +729,7 @@ function renderControls() {
 function renderCalendarTab() {
   const win = getActiveWindow();
   const dates = app.forecast.dates;
+  const spotCount = app.forecast.spots.length;
   const dayData = dates.map((dk, idx) => {
     const ranked = getRankedForDay(idx);
     return {
@@ -502,11 +744,18 @@ function renderCalendarTab() {
   });
 
   const week1Days = dayData.slice(0, 7);
-  const bestW1 = [...week1Days].sort((a, b) => (b.top1.sum.displayScore - a.top1.sum.displayScore) || (b.top1.sum.peakScore - a.top1.sum.peakScore))[0];
+  const bestW1 = [...week1Days].sort((a, b) => {
+    const aNo = a.top1.sum.verdict === 'nogo' ? 1 : 0;
+    const bNo = b.top1.sum.verdict === 'nogo' ? 1 : 0;
+    if (aNo !== bNo) return aNo - bNo;
+    return (b.top1.sum.displayScore - a.top1.sum.displayScore) || (b.top1.sum.peakScore - a.top1.sum.peakScore);
+  })[0];
   const weekends = dayData.filter((d) => d.f.isWeekend).slice(0, 2);
 
   const bwSum = bestW1.top1.sum;
+  const bwWx = weatherInfo(bwSum.weatherCode);
   const bwWave = bwSum.effWave !== null ? `実効波 ${bwSum.effWave}m (沖${bwSum.rawWave}m)` : '長期目安';
+  const bwAir = bwSum.airTemp !== null ? `${bwWx.icon}${bwSum.airTemp}℃(体感${bwSum.feelsLike ?? bwSum.airTemp}℃)` : bwWx.icon;
   const scoreHeadTxt = bwSum.isWindowed
     ? `${win.short} 平均${bwSum.avgScore}点（最大${bwSum.peakScore}点）`
     : `${bwSum.score}点（${bwSum.label}）`;
@@ -519,30 +768,34 @@ function renderCalendarTab() {
       <div>
         <div class="hero-eyebrow">★ 今週（精密予報）のイチオシ結論 — ${esc(getFishLabel(app.fish))} ／ ${esc(win.label)}</div>
         <h2 class="hero-headline">
-          ${bestW1.f.label}(${bestW1.f.wd}) は「${esc(bestW1.top1.spot.name)}」が ${esc(scoreHeadTxt)}
+          ${bwSum.verdict === 'nogo'
+            ? `今週は全日程で警戒条件あり（相対1位：${bestW1.f.label}(${bestW1.f.wd}) ${esc(bestW1.top1.spot.name)}）`
+            : `${bestW1.f.label}(${bestW1.f.wd}) は「${esc(bestW1.top1.spot.name)}」が ${esc(scoreHeadTxt)}`}
         </h2>
         <div class="hero-meta">
-          <span>🕒 ピーク <strong>${String(bwSum.bestHour).padStart(2, '0')}:00</strong>${bwSum.goodBandsWin.length ? `（好調帯: ${esc(bwSum.goodBandsWin.join('・'))}）` : ''}</span>
-          <span>💨 ${esc(bwSum.windDirJa)} 実効${bwSum.effWind}m/s（${esc(bwSum.windRelLabel)}${bwSum.windSheltered ? '・風裏◎' : ''}）</span>
+          <span>${esc(bwAir)}${bwSum.precip1h > 0 ? `・雨${bwSum.precip1h}mm` : ''}</span>
+          <span>🕒 ピーク <strong>${String(bwSum.bestHour).padStart(2, '0')}:00</strong>${bwSum.goodBandsWin.length ? `（好調: ${esc(bwSum.goodBandsWin.join('・'))}）` : ''}</span>
+          <span>${windArrowHtml(bwSum.windDir, bestW1.top1.spot.castBearing, bwSum.windRel ?? 90)} ${esc(bwSum.windDirJa)} ${bwSum.effWind}m/s</span>
           <span>🌊 ${esc(bwWave)}</span>
           <span>🌙 ${esc(bestW1.tideName)}</span>
         </div>
         <div class="hero-actions">
           <button type="button" class="btn btn-primary" id="btnHeroAdvice">💬 この条件でAIに作戦相談</button>
-          <button type="button" class="btn" id="btnHeroDetail">🏆 ${bestW1.f.label}(${bestW1.f.wd}) の時間別変化＆順位を見る</button>
+          <button type="button" class="btn" id="btnHeroDetail">🏆 ${bestW1.f.label}(${bestW1.f.wd}) の時間別＆全${spotCount}箇所を見る</button>
         </div>
       </div>
 
       <div class="hero-side">
-        <div class="hero-side-label">直近の週末ピックアップ（${esc(win.short)}基準・タップで時間別へ）</div>
+        <div class="hero-side-label">直近の週末ピックアップ（${esc(win.short)}基準・タップで詳細へ）</div>
         ${weekends.map((w) => {
           const s = w.top1.sum;
+          const wx = weatherInfo(s.weatherCode);
           return `
             <div class="hero-weekend-row" data-jump-day="${w.idx}">
               <div>
                 <div class="day-date" style="font-size:14.5px;">
                   ${w.f.label}(<span class="${w.f.isSat ? 'sat' : 'sun'}">${w.f.wd}</span>)
-                  <span class="day-tide" style="margin-left:6px;">${esc(w.tideName)}${w.idx >= 7 ? '・第2週目安' : ''}</span>
+                  <span class="day-tide" style="margin-left:5px;">${wx.icon} ${esc(w.tideName)}${w.idx >= 7 ? '・第2週目安' : ''}</span>
                 </div>
                 <div style="font-size:13px; color:var(--text-secondary); margin-top:2px;">
                   1位: <strong>${esc(w.top1.spot.shortName)}</strong> ・ ${s.goodBandsWin.length ? `好調 ${esc(s.goodBandsWin[0])}` : `${String(s.bestHour).padStart(2, '0')}時`} ・ ${esc(s.windDirJa)}${s.effWind}m
@@ -559,7 +812,7 @@ function renderCalendarTab() {
       <div class="card-header">
         <div>
           <h3 class="section-title">7日間 日別ベスト（${esc(win.label)}）</h3>
-          <p class="section-desc">${app.weekView === 1 ? '第1週（1〜7日目）：風裏・波高・水温・潮汐反映の精密予報。上の「時間帯」を変えると行ける時間だけで再計算します' : '第2週（8〜14日目）：確定潮汐＋長期天気の目安（波高・水温は7日前から反映）'}</p>
+          <p class="section-desc">${app.weekView === 1 ? '第1週（1〜7日目）：風・突風・波向・気温・水温・潮汐反映の精密予報' : '第2週（8〜14日目）：確定潮汐＋長期天気＋第1週最終日の水温目安'}</p>
         </div>
         <div class="seg-toggle" role="tablist">
           <button type="button" class="seg-btn ${app.weekView === 1 ? 'active' : ''}" data-week="1">今週 7日間（精密）</button>
@@ -571,13 +824,15 @@ function renderCalendarTab() {
         ${visibleDays.map((d) => {
           const s = d.top1.sum;
           const s2 = d.top2?.sum;
+          const wx = weatherInfo(s.weatherCode);
           const wdCls = d.f.isSat ? 'sat' : d.f.isSun ? 'sun' : '';
           const waveShort = s.effWave !== null ? `波${s.effWave}m` : '波:目安';
+          const tempShort = s.airTemp !== null ? `${wx.icon}${Math.round(s.airTemp)}℃` : wx.icon;
           return `
             <article class="day-card ${d.idx === app.dayIdx ? 'is-selected' : ''}" data-open-day="${d.idx}">
               <div class="day-card-top">
                 <div class="day-date mono">${d.f.label}<span class="${wdCls}">(${d.f.wd})</span></div>
-                <span class="day-tide">${esc(d.tideName)}</span>
+                <span class="day-tide">${esc(tempShort)} ・ ${esc(d.tideName)}</span>
               </div>
               <div class="day-winner">
                 <div>
@@ -586,7 +841,7 @@ function renderCalendarTab() {
                 </div>
                 <div style="text-align:right;">
                   <div class="day-score-big mono" style="color:${verdictColor(s.verdict)};">${s.displayScore}</div>
-                  <div style="font-size:10.5px; color:var(--text-muted); font-weight:700;">${s.isWindowed ? `平均(最大${s.peakScore})` : esc(s.label)}</div>
+                  <div style="font-size:11px; color:var(--text-muted); font-weight:700;">${s.isWindowed ? `平均(最大${s.peakScore})` : esc(s.label)}</div>
                 </div>
               </div>
               <div class="day-metrics">
@@ -594,6 +849,7 @@ function renderCalendarTab() {
                 <span class="mono">💨 ${esc(s.windDirJa)}${s.effWind}m</span>
                 <span class="mono">🌊 ${waveShort}</span>
               </div>
+              ${s.alerts?.length ? `<div style="font-size:11.5px; font-weight:700; color:var(--danger);">▲ ${esc(s.alerts[0])}</div>` : ''}
               ${s.tags.length ? `<div style="display:flex; gap:5px; flex-wrap:wrap;">${s.tags.map((t) => `<span class="badge badge-tag">${esc(t)}</span>`).join('')}</div>` : ''}
               ${d.top2 ? `<div class="day-runnerup">2位: ${esc(d.top2.spot.shortName)} (${s2.isWindowed ? `平均${s2.avgScore}` : `${s2.score}点`})</div>` : ''}
             </article>
@@ -605,8 +861,8 @@ function renderCalendarTab() {
     <div class="card">
       <div class="card-header">
         <div>
-          <h3 class="section-title">全7スポット × 7日間 比較マトリクス（${esc(win.short)}・${app.weekView === 1 ? '今週' : '来週'}）</h3>
-          <p class="section-desc">★＝その日のエリア1位。マスを押すと「場所ごとの1時間別推移」画面へジャンプします</p>
+          <h3 class="section-title">全${spotCount}スポット × 7日間 比較マトリクス（${esc(win.short)}・${app.weekView === 1 ? '今週' : '来週'}）</h3>
+          <p class="section-desc">★＝その日の安全エリア1位。マスを押すと「場所ごとの1時間別推移」画面へジャンプします</p>
         </div>
       </div>
       <div class="matrix-wrap">
@@ -622,7 +878,7 @@ function renderCalendarTab() {
           </thead>
           <tbody>
             ${app.forecast.spots.map((sp, spIdx) => {
-              const col = SPOT_COLORS[spIdx % SPOT_COLORS.length];
+              const col = getSpotColor(spIdx);
               return `
                 <tr>
                   <td>
@@ -658,9 +914,7 @@ function renderCalendarTab() {
 
   $('btnHeroAdvice').onclick = () => copyPrompt(buildAdvicePrompt({ dayIdx: bestW1.idx }));
   $('btnHeroDetail').onclick = () => {
-    app.dayIdx = bestW1.idx;
-    app.hour = bestW1.top1.sum.bestHour;
-    app.checkSpotId = bestW1.top1.spot.id;
+    selectDayAndSpot(bestW1.idx, bestW1.top1.spot.id, bestW1.top1.sum.bestHour);
     syncUrlParams();
     renderAll();
     switchTab('ranking');
@@ -669,10 +923,7 @@ function renderCalendarTab() {
   container.querySelectorAll('[data-jump-day], [data-open-day]').forEach((el) => {
     el.onclick = () => {
       const idx = Number(el.dataset.jumpDay ?? el.dataset.openDay);
-      const winTop = getDayWinner(idx);
-      app.dayIdx = idx;
-      app.hour = winTop ? winTop.sum.bestHour : 6;
-      app.checkSpotId = winTop ? winTop.spot.id : null;
+      selectDayAndSpot(idx);
       syncUrlParams();
       renderAll();
       switchTab('ranking');
@@ -688,9 +939,7 @@ function renderCalendarTab() {
 
   container.querySelectorAll('[data-cell-day]').forEach((btn) => {
     btn.onclick = () => {
-      app.dayIdx = Number(btn.dataset.cellDay);
-      app.hour = Number(btn.dataset.cellHour);
-      app.checkSpotId = btn.dataset.cellSpot;
+      selectDayAndSpot(Number(btn.dataset.cellDay), btn.dataset.cellSpot, Number(btn.dataset.cellHour));
       syncUrlParams();
       renderAll();
       switchTab('ranking');
@@ -710,7 +959,7 @@ function renderSpotMiniBarsHtml(sp, dayIdx) {
         <span><strong>24h推移</strong>（好調: ${esc(bandsTxt)}）</span>
         <span class="mono">帯平均 <strong>${s.avgScore}</strong> / 最大 <strong>${s.peakScore}</strong></span>
       </div>
-      <div class="spot-hourly-bars" role="group" aria-label="${esc(sp.shortName)}の24時間スコア推移">
+      <div class="spot-hourly-bars" aria-label="${esc(sp.shortName)}の24時間スコア推移">
         ${hourly.map((hr) => {
           const sc = effScoreAt(hr);
           const col = barColorFor(sc, hr);
@@ -718,9 +967,9 @@ function renderSpotMiniBarsHtml(sp, dayIdx) {
           const sel = hr.h === app.hour;
           const pct = Math.max(10, Math.min(100, sc));
           return `
-            <button type="button" class="sh-bar-btn ${inWin ? '' : 'out-window'} ${sel ? 'is-selected-hr' : ''}" data-mini-hr="${hr.h}" title="${String(hr.h).padStart(2, '0')}:00 — ${sc}点 (${hr.windDirJa}${hr.effWind}m)">
+            <div class="sh-bar ${inWin ? '' : 'out-window'} ${sel ? 'is-selected-hr' : ''}" data-mini-h="${hr.h}" title="${String(hr.h).padStart(2, '0')}:00 — ${sc}点 (${hr.windDirJa}${hr.effWind}m/s)">
               <span class="sh-bar-fill" style="height:${pct}%; background:${col};"></span>
-            </button>
+            </div>
           `;
         }).join('')}
       </div>
@@ -736,13 +985,23 @@ function renderRankingTab() {
   const f = fmtDate(dk);
   const isW2 = app.dayIdx >= 7;
   const win = getActiveWindow();
-  const tideName = app.forecast.spots[0].days[app.dayIdx].tideName;
+  const spotCount = app.forecast.spots.length;
+  const refDay = app.forecast.spots[0].days[app.dayIdx];
   const ranked = getRankedForDay(app.dayIdx);
   const top = ranked[0];
   const topSum = top.sum;
-  const topWave = topSum.effWave !== null ? `実効波 ${topSum.effWave}m (沖${topSum.rawWave}m)` : isW2 ? '波高：7日前から反映' : '波高欠損';
+  const topWx = weatherInfo(topSum.weatherCode);
+  const topWave = topSum.effWave !== null ? `実効波 ${topSum.effWave}m (沖${topSum.rawWave}m${topSum.waveExposed ? '・正面波' : ''})` : isW2 ? '波高：7日前から反映' : '波高欠損';
+  const topAir = topSum.airTemp !== null ? `${topWx.icon}${topWx.label} ${topSum.airTemp}℃(体感${topSum.feelsLike ?? topSum.airTemp}℃)${topSum.precip1h > 0 ? ` 雨${topSum.precip1h}mm/h` : ''}` : `${topWx.icon}${topWx.label}`;
   const gMapTop = `https://www.google.com/maps/@?api=1&map_action=map&center=${top.spot.lat},${top.spot.lon}&zoom=17&basemap=satellite`;
-  const logs = (app.logsMaster.logs || []).filter((l) => !l.group || l.group === app.groupKey);
+  const navTop = `https://www.google.com/maps/dir/?api=1&destination=${top.spot.lat},${top.spot.lon}`;
+  const baitShop = app.forecast.baitShop;
+  const baitUrl = baitShop ? `https://www.google.com/maps/dir/?api=1&destination=${baitShop.lat},${baitShop.lon}` : null;
+  const logs = getAllLogsForGroup();
+
+  const tidePills = (refDay.tideExtrema || []).map((e) =>
+    `<span class="astro-item mono">${e.type === 'high' ? '▲ 満潮' : '▼ 干潮'} <strong>${esc(e.time)}</strong> (${e.cm}cm)</span>`
+  ).join('');
 
   const html = `
     <div class="card" style="padding:14px 16px;">
@@ -761,27 +1020,36 @@ function renderRankingTab() {
       </div>
     </div>
 
-    <!-- Primary Hourly Per-Spot Evolution Card (Prominent!) -->
+    <!-- Primary Hourly Per-Spot Evolution + Tide/Sun Briefing Card -->
     <div class="card">
       <div class="card-header">
         <div>
           <h2 class="section-title">${f.label}(${f.wd}) 場所別 × 時間帯スコア変化【${esc(getFishLabel(app.fish))}】</h2>
-          <p class="section-desc">${esc(tideName)} ／ 選択時間帯：<strong>${esc(win.label)}</strong>（マスやスライダーを押すと、その時刻の全7箇所の風・波・潮位が出ます）</p>
+          <p class="section-desc">${esc(refDay.tideName)} ／ 選択時間帯：<strong>${esc(win.label)}</strong>（マス・スライダー・±1hで時刻ごとの風・波・天気・潮位を比較）</p>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
           <div class="seg-toggle">
             <button type="button" class="seg-btn ${app.hourlyViewMode === 'heatmap' ? 'active' : ''}" data-hmode="heatmap">🟩 時間別ヒート表</button>
-            <button type="button" class="seg-btn ${app.hourlyViewMode === 'chart' ? 'active' : ''}" data-hmode="chart">📈 折れ線グラフ</button>
+            <button type="button" class="seg-btn ${app.hourlyViewMode === 'chart' ? 'active' : ''}" data-hmode="chart">📈 推移＋タイドグラフ</button>
           </div>
           <button type="button" class="btn btn-sm" id="btnPrevDay" ${app.dayIdx === 0 ? 'disabled' : ''}>← 前日</button>
           <button type="button" class="btn btn-sm" id="btnNextDay" ${app.dayIdx >= app.forecast.dates.length - 1 ? 'disabled' : ''}>翌日 →</button>
         </div>
       </div>
 
+      <!-- Exact Sunrise/Sunset + High/Low Tide Bar -->
+      <div class="astro-strip">
+        <span class="astro-item mono">🌅 日の出 <strong>${esc(refDay.sunriseStr)}</strong></span>
+        <span class="astro-item mono">🌇 日の入 <strong>${esc(refDay.sunsetStr)}</strong></span>
+        ${tidePills}
+      </div>
+
       <div id="hourlyVizArea"></div>
 
       <div class="hour-slider-row" style="margin-top:12px;">
-        <strong class="mono" style="font-size:15px;" id="hourReadout">${String(app.hour).padStart(2, '0')}:00</strong>
+        <button type="button" class="step-btn mono" id="btnHourMinus" aria-label="1時間前">−1h</button>
+        <strong class="mono" style="font-size:15px; min-width:48px; text-align:center;" id="hourReadout">${String(app.hour).padStart(2, '0')}:00</strong>
+        <button type="button" class="step-btn mono" id="btnHourPlus" aria-label="1時間後">+1h</button>
         <input id="hourSlider" type="range" min="0" max="23" value="${app.hour}" />
         <span id="hourTideMeta" style="font-size:12.5px; color:var(--text-secondary);"></span>
       </div>
@@ -789,13 +1057,14 @@ function renderRankingTab() {
       <div id="hourRows" class="hour-rows" style="margin-top:12px;"></div>
     </div>
 
-    <!-- Ranked Spot Cards (each includes its own 24h mini bar chart!) -->
+    <!-- Ranked Spot Cards -->
     <div class="card">
       <div class="card-header">
         <div>
-          <h3 class="section-title">${f.label}(${f.wd}) ピンポイント順位（${esc(win.label)}）</h3>
-          <p class="section-desc">${topSum.isWindowed ? `選んだ時間帯（${esc(win.short)}）の平均スコア順に並べています` : '全24時間のピークスコア順に並べています（上の「時間帯」を選ぶと行ける時間だけで再計算）'}</p>
+          <h3 class="section-title">${f.label}(${f.wd}) 全${spotCount}箇所 ピンポイント順位（${esc(win.label)}）</h3>
+          <p class="section-desc">${topSum.isWindowed ? `選んだ時間帯（${esc(win.short)}）の平均スコア順（中止・荒天は自動降格）` : '全24時間のピークスコア順（中止・荒天は自動降格）'}</p>
         </div>
+        ${baitUrl ? `<a href="${baitUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-soft btn-sm">🪱 最寄24hエサ店（${esc(baitShop.name.split('（')[0])}）ナビ↗</a>` : ''}
       </div>
 
       <div class="winner-banner">
@@ -807,18 +1076,27 @@ function renderRankingTab() {
             ${topSum.tags.map((t) => `<span class="badge badge-tag">${esc(t)}</span>`).join('')}
           </div>
           <div class="hero-meta" style="margin-top:8px;">
-            <span>🕒 ピーク ${String(topSum.bestHour).padStart(2, '0')}:00${topSum.goodBandsWin.length ? `（好調帯: ${esc(topSum.goodBandsWin.join('・'))}）` : ''}</span>
-            <span>💨 ${esc(topSum.windDirJa)} 実効${topSum.effWind}m/s（${esc(topSum.windRelLabel)}${topSum.windSheltered ? '・風裏' : ''}）</span>
+            <span>${esc(topAir)}</span>
+            <span>🕒 ピーク ${String(topSum.bestHour).padStart(2, '0')}:00${topSum.goodBandsWin.length ? `（好調: ${esc(topSum.goodBandsWin.join('・'))}）` : ''}</span>
+            <span>${windArrowHtml(topSum.windDir, top.spot.castBearing, topSum.windRel ?? 90)} ${esc(topSum.windDirJa)} ${topSum.effWind}m/s (突風${topSum.windGust ?? '-'}m)</span>
             <span>🌊 ${esc(topWave)}</span>
           </div>
-          <div class="spot-note" style="margin-top:8px;">規制・注意：${esc(top.spot.regulationNote)}</div>
+          ${top.spot.access ? `
+            <div class="access-row" style="margin-top:8px;">
+              <span class="badge badge-tag">🅿 ${esc(top.spot.access.parking)}</span>
+              <span class="badge ${top.spot.access.toiletWarning ? 'badge-warn' : 'badge-tag'}">🚻 ${esc(top.spot.access.toilet)}</span>
+            </div>
+          ` : ''}
+          ${topSum.alerts?.length ? `<div style="font-size:12.5px; font-weight:700; color:var(--danger); margin-top:6px;">▲ ${esc(topSum.alerts.join(' / '))}</div>` : ''}
+          <div class="spot-note" style="margin-top:6px;">規制・注意：${esc(top.spot.regulationNote)}</div>
         </div>
-        <div style="display:flex; flex-direction:column; gap:8px; min-width:190px;">
+        <div style="display:flex; flex-direction:column; gap:8px; min-width:200px;">
           <button type="button" class="btn btn-primary" id="btnTopAdvice">💬 この条件でAIに相談</button>
           <div style="display:flex; gap:8px;">
+            <a href="${navTop}" target="_blank" rel="noopener noreferrer" class="btn btn-sm" style="flex:1;">🧭 ナビ↗</a>
             <button type="button" class="btn btn-sm" style="flex:1;" id="btnTopCheck">✅ 現地チェック</button>
-            <a href="${gMapTop}" target="_blank" rel="noopener noreferrer" class="btn btn-sm" style="flex:1;">🛰 航空写真↗</a>
           </div>
+          <a href="${gMapTop}" target="_blank" rel="noopener noreferrer" class="btn btn-sm">🛰 航空写真を見る↗</a>
         </div>
       </div>
 
@@ -834,7 +1112,7 @@ function renderRankingTab() {
           <div class="advice-panel">
             <div class="advice-panel-head">
               <div class="advice-panel-title">🎯 今日のリアル現場攻略アドバイス（${esc(top.spot.shortName)} ／ 季節・水温・時間帯連動）</div>
-              <span style="font-size:11.5px; color:var(--text-muted);">さらに詳しい相談は「💬 この条件でAIに相談」から</span>
+              <span style="font-size:11.5px; color:var(--text-muted);">手持ちタックル込みの個別作戦は「💬 AIに相談」へ</span>
             </div>
             <div class="advice-grid">
               <div class="advice-item">
@@ -850,7 +1128,7 @@ function renderRankingTab() {
                 <div>${esc(adv.rig)}</div>
               </div>
               <div class="advice-item">
-                <div class="advice-item-label">💨 当日の風・波への合わせ方</div>
+                <div class="advice-item-label">💨 当日の風・波・寒さへの合わせ方</div>
                 <div>${esc(adv.adjust)}</div>
               </div>
             </div>
@@ -862,9 +1140,12 @@ function renderRankingTab() {
         ${ranked.map((item, rankIdx) => {
           const s = item.sum;
           const sp = item.spot;
+          const wx = weatherInfo(s.weatherCode);
           const waveTxt = s.effWave !== null ? `${s.effWave}m (沖${s.rawWave}m)` : isW2 ? '7日前〜' : '欠損';
-          const tempTxt = s.seaTemp !== null ? `${s.seaTemp}℃` : isW2 ? '長期目安' : '欠損';
+          const tempTxt = s.seaTemp !== null ? `${s.seaTemp}℃` : isW2 ? '目安' : '欠損';
+          const airTxt = s.airTemp !== null ? `${wx.icon}${s.airTemp}℃(体感${s.feelsLike ?? s.airTemp}℃)` : wx.icon;
           const mapUrl = `https://www.google.com/maps/@?api=1&map_action=map&center=${sp.lat},${sp.lon}&zoom=17&basemap=satellite`;
+          const navUrl = `https://www.google.com/maps/dir/?api=1&destination=${sp.lat},${sp.lon}`;
           const spLogs = logs.filter((l) => l.spotId === sp.id);
           return `
             <article class="spot-card ${rankIdx === 0 ? 'rank-1' : ''}">
@@ -889,32 +1170,40 @@ function renderRankingTab() {
 
               <div class="spot-kv">
                 <div class="kv-box">
-                  <div class="kv-label">ピーク時刻</div>
-                  <div class="kv-val mono">${String(s.bestHour).padStart(2, '0')}:00 ・ ${esc(s.fishShort)}</div>
+                  <div class="kv-label">天気・気温 / ピーク</div>
+                  <div class="kv-val mono">${esc(airTxt)} ・ ${String(s.bestHour).padStart(2, '0')}時</div>
                 </div>
                 <div class="kv-box">
-                  <div class="kv-label">風（実効 / 向き）</div>
-                  <div class="kv-val mono">${esc(s.windDirJa)} ${s.effWind}m (${esc(s.windRelLabel)})</div>
+                  <div class="kv-label">風（実効 / 突風）</div>
+                  <div class="kv-val mono">${windArrowHtml(s.windDir, sp.castBearing, s.windRel ?? 90)} ${esc(s.windDirJa)}${s.effWind}m / ${s.windGust ?? '-'}m</div>
                 </div>
                 <div class="kv-box">
                   <div class="kv-label">実効波高 / 水温</div>
                   <div class="kv-val mono">${esc(waveTxt)} / ${esc(tempTxt)}</div>
                 </div>
                 <div class="kv-box">
-                  <div class="kv-label">有利条件</div>
-                  <div class="kv-val" style="color:var(--primary);">${s.tags.length ? esc(s.tags.join('・')) : '標準条件'}</div>
+                  <div class="kv-label">有利条件 / 気圧</div>
+                  <div class="kv-val" style="color:var(--primary);">${s.tags.length ? esc(s.tags.join('・')) : pressureArrow(s.pressureChange3h ?? 0)}</div>
                 </div>
               </div>
 
-              ${s.alerts.length ? `<div style="font-size:12.5px; font-weight:700; color:var(--danger);">▲ ${esc(s.alerts.join(' / '))}</div>` : ''}
-              ${spLogs.length ? `<div class="badge badge-go" style="align-self:flex-start;">★ 実績(${spLogs.length}回): 直近 ${esc(spLogs[0].date)}</div>` : ''}
+              ${sp.access ? `
+                <div class="access-row">
+                  <span class="badge badge-tag">🅿 ${esc(sp.access.parking)}</span>
+                  <span class="badge ${sp.access.toiletWarning ? 'badge-warn' : 'badge-tag'}">🚻 ${esc(sp.access.toilet)}</span>
+                </div>
+              ` : ''}
+
+              ${s.alerts?.length ? `<div style="font-size:12.5px; font-weight:700; color:var(--danger);">▲ ${esc(s.alerts.join(' / '))}</div>` : ''}
+              ${formatSpotRecordBadge(spLogs)}
               <div class="spot-note">${esc(sp.regulationNote)}</div>
 
               <div class="spot-footer">
                 <button type="button" class="btn btn-soft btn-sm" data-spot-advice="${esc(sp.id)}">💬 AI相談</button>
-                <div style="display:flex; gap:8px;">
-                  <button type="button" class="btn btn-sm" data-spot-check="${esc(sp.id)}">現場チェック</button>
-                  <a href="${mapUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-sm">地図↗</a>
+                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                  <a href="${navUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-sm">🧭 ナビ↗</a>
+                  <button type="button" class="btn btn-sm" data-spot-check="${esc(sp.id)}">✅ 現場</button>
+                  <a href="${mapUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-sm">🛰 地図↗</a>
                 </div>
               </div>
             </article>
@@ -929,10 +1218,7 @@ function renderRankingTab() {
 
   container.querySelectorAll('[data-sel-day]').forEach((btn) => {
     btn.onclick = () => {
-      app.dayIdx = Number(btn.dataset.selDay);
-      const wTop = getDayWinner(app.dayIdx);
-      app.hour = wTop ? wTop.sum.bestHour : 6;
-      app.checkSpotId = wTop ? wTop.spot.id : null;
+      selectDayAndSpot(Number(btn.dataset.selDay));
       syncUrlParams();
       renderAll();
     };
@@ -945,39 +1231,33 @@ function renderRankingTab() {
     };
   });
 
-  container.querySelectorAll('[data-mini-hr]').forEach((btn) => {
-    btn.onclick = () => {
-      app.hour = Number(btn.dataset.miniHr);
-      renderRankingTab();
-      $('hourReadout')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    };
-  });
-
   $('btnPrevDay').onclick = () => {
     if (app.dayIdx > 0) {
-      app.dayIdx--;
-      const wTop = getDayWinner(app.dayIdx);
-      app.hour = wTop ? wTop.sum.bestHour : 6;
-      app.checkSpotId = wTop ? wTop.spot.id : null;
+      selectDayAndSpot(app.dayIdx - 1);
       syncUrlParams();
       renderAll();
     }
   };
   $('btnNextDay').onclick = () => {
     if (app.dayIdx < app.forecast.dates.length - 1) {
-      app.dayIdx++;
-      const wTop = getDayWinner(app.dayIdx);
-      app.hour = wTop ? wTop.sum.bestHour : 6;
-      app.checkSpotId = wTop ? wTop.spot.id : null;
+      selectDayAndSpot(app.dayIdx + 1);
       syncUrlParams();
       renderAll();
     }
   };
 
+  $('btnHourMinus').onclick = () => {
+    app.hour = (app.hour + 23) % 24;
+    renderHourlyVizAndDetails();
+  };
+  $('btnHourPlus').onclick = () => {
+    app.hour = (app.hour + 1) % 24;
+    renderHourlyVizAndDetails();
+  };
+
   $('btnTopAdvice').onclick = () => copyPrompt(buildAdvicePrompt({ dayIdx: app.dayIdx, spotId: top.spot.id }));
   $('btnTopCheck').onclick = () => {
-    app.checkSpotId = top.spot.id;
-    app.checkSafety = null; app.checkWater = null; app.checkBait = null;
+    selectDayAndSpot(app.dayIdx, top.spot.id, app.hour);
     renderOnsiteTab();
     switchTab('onsite');
   };
@@ -987,8 +1267,7 @@ function renderRankingTab() {
   });
   container.querySelectorAll('[data-spot-check]').forEach((btn) => {
     btn.onclick = () => {
-      app.checkSpotId = btn.dataset.spotCheck;
-      app.checkSafety = null; app.checkWater = null; app.checkBait = null;
+      selectDayAndSpot(app.dayIdx, btn.dataset.spotCheck, app.hour);
       renderOnsiteTab();
       switchTab('onsite');
     };
@@ -1003,11 +1282,16 @@ function renderHourlyVizAndDetails() {
   const win = getActiveWindow();
   const ranked = getRankedForDay(app.dayIdx);
 
+  // Sync static mini-bar highlight inside spot cards to current app.hour
+  document.querySelectorAll('.sh-bar[data-mini-h]').forEach((el) => {
+    el.classList.toggle('is-selected-hr', Number(el.dataset.miniH) === app.hour);
+  });
+
   if (app.hourlyViewMode === 'heatmap') {
     const spans = {
-      day12: { label: '朝〜昼（4〜15時・1h刻み）', hours: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] },
-      pm12:  { label: '昼〜夜（12〜23時・1h刻み）', hours: [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23] },
-      all2h: { label: '全24時間（2h刻み）',         hours: [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22] },
+      day12: { label: '朝〜昼（4〜15時）', hours: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] },
+      pm12:  { label: '昼〜夜（12〜23時）', hours: [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23] },
+      all2h: { label: '全24時間（2h刻み）', hours: [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22] },
     };
     const activeSpan = spans[app.hourlySpan] || spans.day12;
 
@@ -1059,7 +1343,7 @@ function renderHourlyVizAndDetails() {
                     const sel = h === app.hour;
                     return `
                       <td class="${inW && !win.isAll ? 'hm-hr-col-in' : ''}">
-                        <button type="button" class="hm-hr-btn mono ${tone} ${sel ? 'is-sel' : ''} ${inW ? '' : 'out-win'}" data-hm-hr="${h}" title="${esc(sp.shortName)} ${String(h).padStart(2, '0')}:00 — ${sc}点 (${hr.windDirJa}${hr.effWind}m)">
+                        <button type="button" class="hm-hr-btn mono ${tone} ${sel ? 'is-sel' : ''} ${inW ? '' : 'out-win'}" data-hm-hr="${h}" title="${esc(sp.shortName)} ${String(h).padStart(2, '0')}:00 — ${sc}点 (${hr.windDirJa}${hr.effWind}m/s)">
                           ${sc}
                         </button>
                       </td>
@@ -1086,17 +1370,20 @@ function renderHourlyVizAndDetails() {
       };
     });
   } else {
-    // 24h Line Chart mode
+    // 24h Line Chart + Overlaid Semi-Transparent Tide Curve!
     vizEl.innerHTML = `
-      <div id="chartLegend" class="legend-bar" style="margin-bottom:10px;"></div>
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+        <div id="chartLegend" class="legend-bar"></div>
+        <span style="font-size:11.5px; color:var(--text-muted);">背景の水色面＝概算タイドグラフ（潮位cm）</span>
+      </div>
       <div class="chart-box">
-        <svg id="compareSvg" viewBox="0 0 880 240" class="chart-svg"></svg>
+        <svg id="compareSvg" viewBox="0 0 880 255" class="chart-svg"></svg>
       </div>
     `;
 
     const legendEl = $('chartLegend');
     legendEl.innerHTML = app.forecast.spots.map((sp, idx) => {
-      const col = SPOT_COLORS[idx % SPOT_COLORS.length];
+      const col = getSpotColor(idx);
       const hid = app.hiddenSpots.has(sp.id);
       return `
         <button type="button" class="legend-pill ${hid ? 'is-hidden' : ''}" data-leg="${esc(sp.id)}">
@@ -1114,25 +1401,44 @@ function renderHourlyVizAndDetails() {
       };
     });
 
-    const W = 880, H = 240, padL = 38, padR = 16, padT = 16, padB = 28;
+    const W = 880, H = 255, padL = 38, padR = 38, padT = 18, padB = 28;
     const plotW = W - padL - padR, plotH = H - padT - padB;
     const xAt = (hr) => padL + (hr / 23) * plotW;
     const yAt = (sc) => padT + plotH - (Math.max(0, Math.min(100, sc)) / 100) * plotH;
 
+    const refHours = app.forecast.spots[0].days[app.dayIdx].hourly;
+    const tideVals = refHours.map((hr) => hr.tideCm);
+    const minT = Math.min(...tideVals, 0);
+    const maxT = Math.max(...tideVals, 160);
+    const yTide = (cm) => padT + plotH - ((cm - minT) / Math.max(40, maxT - minT)) * (plotH * 0.72);
+
     let svg = '';
-    if (!win.isAll) {
+
+    // Background Tide Area & Curve
+    const tidePts = refHours.map((hr) => `${xAt(hr.h).toFixed(1)},${yTide(hr.tideCm).toFixed(1)}`);
+    const tideArea = `M ${xAt(0).toFixed(1)},${(padT + plotH).toFixed(1)} L ${tidePts.join(' L ')} L ${xAt(23).toFixed(1)},${(padT + plotH).toFixed(1)} Z`;
+    svg += `<path d="${tideArea}" fill="var(--primary)" opacity="0.09" />`;
+    svg += `<polyline fill="none" stroke="var(--primary)" stroke-width="1.5" stroke-dasharray="3,3" opacity="0.55" points="${tidePts.join(' ')}" />`;
+
+    // Right axis tide scale hints
+    svg += `<text x="${W - padR + 5}" y="${yTide(maxT) + 4}" font-size="10" fill="var(--primary)" opacity="0.8">${Math.round(maxT)}cm</text>`;
+    svg += `<text x="${W - padR + 5}" y="${yTide(minT) + 4}" font-size="10" fill="var(--primary)" opacity="0.8">${Math.round(minT)}cm</text>`;
+
+    // Highlight selected time window
+    if (!win.isAll && !win.wraps) {
       const wx1 = xAt(win.start);
       const wx2 = xAt(win.end);
-      svg += `<rect x="${wx1.toFixed(1)}" y="${padT}" width="${Math.max(8, wx2 - wx1).toFixed(1)}" height="${plotH}" fill="var(--primary)" opacity="0.10" />`;
+      svg += `<rect x="${wx1.toFixed(1)}" y="${padT}" width="${Math.max(8, wx2 - wx1).toFixed(1)}" height="${plotH}" fill="var(--success)" opacity="0.08" />`;
     }
 
+    // Score horizontal grid
     [0, 25, 50, 75, 100].forEach((v) => {
       const y = yAt(v);
       svg += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border)" stroke-dasharray="${v === 50 || v === 75 ? '4,3' : ''}" />`;
       svg += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" font-size="11" fill="var(--text-muted)">${v}</text>`;
     });
 
-    const refHours = app.forecast.spots[0].days[app.dayIdx].hourly;
+    // Mazume bands
     refHours.forEach((hr) => {
       if (hr.maz) {
         const x = xAt(hr.h) - plotW / 46;
@@ -1145,7 +1451,7 @@ function renderHourlyVizAndDetails() {
 
     app.forecast.spots.forEach((sp, idx) => {
       if (app.hiddenSpots.has(sp.id)) return;
-      const col = SPOT_COLORS[idx % SPOT_COLORS.length];
+      const col = getSpotColor(idx);
       const pts = sp.days[app.dayIdx].hourly.map((hr) => `${xAt(hr.h).toFixed(1)},${yAt(effScoreAt(hr)).toFixed(1)}`).join(' ');
       svg += `<polyline fill="none" stroke="${col}" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" points="${pts}" />`;
       const selHr = sp.days[app.dayIdx].hourly.find((x) => x.h === app.hour);
@@ -1171,7 +1477,7 @@ function renderHourlyVizAndDetails() {
     });
   }
 
-  // Update slider & selected-hour detail rows
+  // Update slider & selected-hour details
   const slider = $('hourSlider');
   slider.value = app.hour;
   slider.oninput = () => {
@@ -1181,31 +1487,37 @@ function renderHourlyVizAndDetails() {
 
   const refHours = app.forecast.spots[0].days[app.dayIdx].hourly;
   const refH = refHours.find((x) => x.h === app.hour) || refHours[0];
+  const refWx = weatherInfo(refH.weatherCode);
   const tideLbl = refH.tideDir === 'rising' ? '上げ潮' : refH.tideDir === 'falling' ? '下げ潮' : '潮止まり';
   $('hourReadout').textContent = `${String(app.hour).padStart(2, '0')}:00`;
-  $('hourTideMeta').textContent = `${refH.tideName} ・ 概算潮位 ${refH.tideCm}cm (${tideLbl})${refH.maz ? ' ・ マヅメ帯' : ''}`;
+  $('hourTideMeta').textContent = `${refWx.icon}${refH.airTemp !== null ? `${refH.airTemp}℃(体感${refH.feelsLike ?? refH.airTemp}℃)` : ''} ${refH.precip1h > 0 ? `雨${refH.precip1h}mm` : ''} ・ ${refH.tideName} ${refH.tideCm}cm(${tideLbl}) ・ ${pressureArrow(refH.pressureChange3h)}${refH.maz ? ' ・ マヅメ' : ''}`;
 
   const rows = app.forecast.spots.map((sp, idx) => {
     const hObj = sp.days[app.dayIdx].hourly.find((x) => x.h === app.hour) || sp.days[app.dayIdx].hourly[0];
-    return { sp, col: SPOT_COLORS[idx % SPOT_COLORS.length], hObj, effSc: effScoreAt(hObj) };
-  }).sort((a, b) => b.effSc - a.effSc);
+    return { sp, col: getSpotColor(idx), hObj, effSc: effScoreAt(hObj) };
+  }).sort((a, b) => {
+    const aD = a.hObj.danger ? 1 : 0;
+    const bD = b.hObj.danger ? 1 : 0;
+    if (aD !== bD) return aD - bD;
+    return b.effSc - a.effSc;
+  });
 
   $('hourRows').innerHTML = rows.map((r, i) => {
     const h = r.hObj;
     const rel = h.windRel >= 130 ? '追い風' : h.windRel <= 50 ? '向かい風' : '横風';
-    const wTxt = h.effWave !== null ? `波${h.effWave}m (沖${h.rawWave}m)` : '波:長期目安';
+    const wTxt = h.effWave !== null ? `波${h.effWave}m(沖${h.rawWave}m)` : '波:目安';
     const tTxt = h.seaTemp !== null ? `水温${h.seaTemp}℃` : '';
-    const alertTxt = h.alerts.length ? h.alerts.join('・') : '安全良好';
+    const alertTxt = h.alerts.length ? h.alerts.join('・') : (h.advisories?.length ? h.advisories[0] : '安全良好');
     const alertCol = h.danger ? 'var(--danger)' : h.warn ? 'var(--warning)' : 'var(--success)';
     return `
-      <div class="hour-row ${i === 0 ? 'is-top' : ''}">
+      <div class="hour-row ${i === 0 && !h.danger ? 'is-top' : ''}">
         <strong class="mono">${i + 1}位</strong>
         <div style="font-weight:800; display:flex; align-items:center; gap:7px;">
           <span class="spot-dot" style="background:${r.col};"></span>${esc(r.sp.shortName)}
         </div>
         <strong class="mono" style="font-size:15px;">${r.effSc}点</strong>
         <div class="hour-row-sub mono">
-          <span class="mono">💨 ${esc(h.windDirJa)} ${h.effWind}m (${rel}${h.windSheltered ? '・風裏' : ''})</span>
+          <span class="mono">${windArrowHtml(h.windDir, r.sp.castBearing, h.windRel)} ${esc(h.windDirJa)}${h.effWind}m/突${h.windGust}m (${rel})</span>
           <span class="mono">🌊 ${wTxt} ${tTxt}</span>
           <span style="font-weight:700; color:${alertCol};">${esc(alertTxt)}</span>
         </div>
@@ -1220,6 +1532,7 @@ function renderOnsiteTab() {
   const ranked = getRankedForDay(app.dayIdx);
   if (!app.checkSpotId || !ranked.some((r) => r.spot.id === app.checkSpotId)) {
     app.checkSpotId = ranked[0]?.spot.id;
+    loadCheckState(dk, app.checkSpotId);
   }
 
   const cur = ranked.find((r) => r.spot.id === app.checkSpotId) || ranked[0];
@@ -1227,10 +1540,29 @@ function renderOnsiteTab() {
   const sum = cur.sum;
   const backups = ranked.filter((r) => r.spot.id !== sp.id && r.sum.verdict !== 'nogo').slice(0, 2);
   const mainFish = FISH_MAP[sum.fishId] || FISH_MASTERS[0];
-  const startH = (sum.bestHour + 23) % 24;
-  const cutoffH = (sum.bestHour + 2) % 24;
+  const jstNow = getJstNowParts();
+  const isToday = dk === jstNow.dateKey;
+
+  // Current-time-aware remaining peak & cutoff time (never suggest past times on today!)
+  let planPeakH = sum.bestHour;
+  let planStartH = (sum.bestHour + 23) % 24;
+  let planCutoffH = (sum.bestHour + 2) % 24;
+  let timingBanner = `目安：${String(planStartH).padStart(2, '0')}:00頃開始 → 勝負 ${String(planPeakH).padStart(2, '0')}:00前後 → 無反応なら ${String(planCutoffH).padStart(2, '0')}:00 で見切り`;
+
+  if (isToday && sum.bestHour < jstNow.hour) {
+    const remaining = sp.days[app.dayIdx].hourly.filter((hr) => hr.h >= jstNow.hour);
+    if (remaining.length) {
+      const nextBest = remaining.reduce((best, hr) => (effScoreAt(hr) > effScoreAt(best) ? hr : best), remaining[0]);
+      planPeakH = nextBest.h;
+      planCutoffH = Math.min(23, Math.max(jstNow.hour + 2, nextBest.h + 1));
+      timingBanner = `現在(${String(jstNow.hour).padStart(2, '0')}時)以降の次ピーク：${String(planPeakH).padStart(2, '0')}:00前後（${effScoreAt(nextBest)}点） → 無反応なら ${String(planCutoffH).padStart(2, '0')}:00 で見切り`;
+    } else {
+      timingBanner = `本日の残り時間はわずかです。安全第一で撤収・次回釣行の準備をおすすめします。`;
+    }
+  }
 
   const rodsTxt = (app.tackleMaster.rods || []).map((r) => (typeof r === 'string' ? r : r.name)).join(' / ');
+  const tackleLine = rodsTxt ? `<div style="font-size:12.5px;">登録済みタックル: <strong>${esc(rodsTxt)}</strong></div>` : '';
 
   const renderBackups = (title) => {
     if (!backups.length) {
@@ -1277,6 +1609,7 @@ function renderOnsiteTab() {
       <div class="verdict-box tone-warn">
         <strong style="font-size:16px; color:var(--warning);">● 激濁り対応モード：匂いのエサ釣り切替 または 移動</strong>
         <p style="margin:0; font-size:13.5px;">カフェオレ状の激濁りでは視覚頼りの魚が落ちます。①このままやるなら<strong>青イソメの足元胴突き・ちょい投げ（ハゼ・カサゴ・クロダイ・シーバス）</strong>へ切替、②本命重視なら下の次点スポットへ移動がおすすめです。</p>
+        ${tackleLine}
         ${renderBackups('濁りが薄い可能性のある次点候補')}
       </div>
     `;
@@ -1284,7 +1617,7 @@ function renderOnsiteTab() {
     verdictHtml = `
       <div class="verdict-box tone-ok">
         <strong style="font-size:16px; color:var(--success);">◎ 勝負タイム！条件OK・そのまま開始</strong>
-        <div style="font-size:13.5px; font-weight:700;">目安：${String(startH).padStart(2, '0')}:00頃スタート → 勝負 ${String(sum.bestHour).padStart(2, '0')}:00前後 → 無反応なら ${String(cutoffH).padStart(2, '0')}:00 で見切り</div>
+        <div style="font-size:13.5px; font-weight:700;">${esc(timingBanner)}</div>
         <div class="rig-grid">
           <div class="rig-box">
             <div style="font-weight:800; color:var(--primary);">本命仕掛け：${esc(mainFish.name)}</div>
@@ -1292,17 +1625,19 @@ function renderOnsiteTab() {
           </div>
           <div class="rig-box">
             <div style="font-weight:800;">ボウズ逃れ保険ワザ</div>
-            <div style="margin-top:4px; color:var(--text-secondary);">反応が止まったら足元キワ・石の隙間を<strong>胴突き（オモリ3〜5号＋青イソメ）</strong>で底トントン。</div>
+            <div style="margin-top:4px; color:var(--text-secondary);">反応が止まったら足元キワ・石の隙間を<strong>胴突き（オモリ3〜5号＋青イソメ2〜3cmカット）</strong>で探り歩き。</div>
           </div>
         </div>
-        ${rodsTxt ? `<div style="font-size:12.5px;">登録済みタックル: <strong>${esc(rodsTxt)}</strong></div>` : ''}
+        ${tackleLine}
       </div>
     `;
   } else if (app.checkSafety === 'ok' && app.checkWater === 'good' && app.checkBait === 'no') {
     verdictHtml = `
       <div class="verdict-box tone-go">
         <strong style="font-size:16px; color:var(--primary);">○ 時合待ち ＆ ボウズ逃れ保険発動（ベイト未確認）</strong>
-        <p style="margin:0; font-size:13.5px;">まずは<strong>①足元胴突き（青イソメ）</strong>と<strong>②ちょい投げ（キス針7号）</strong>で足元・底から1匹確保しつつ、時合（${String(sum.bestHour).padStart(2, '0')}:00前後）を待つのが鉄板です。<strong>${String(cutoffH).padStart(2, '0')}:00</strong> まで反応がなければ次点へ移動しましょう。</p>
+        <div style="font-size:13.5px; font-weight:700;">${esc(timingBanner)}</div>
+        <p style="margin:0; font-size:13.5px;">まずは<strong>①足元胴突き（青イソメ短めカット）</strong>で壁際・石の隙間を2mずつ探り歩きつつ、次の時合（${String(planPeakH).padStart(2, '0')}:00前後）を待つのが鉄板です。<strong>${String(planCutoffH).padStart(2, '0')}:00</strong> まで無反応なら次点へ移動しましょう。</p>
+        ${tackleLine}
         ${renderBackups('見切り時刻に移動する次点スポット')}
       </div>
     `;
@@ -1310,21 +1645,32 @@ function renderOnsiteTab() {
     verdictHtml = `
       <div class="verdict-box">
         <strong>上の3つを現地でタップすると、その場の行動判定が出ます</strong>
-        <div style="font-size:13px; color:var(--text-secondary);">オフライン（電波が弱い漁港・堤防）でも動作します。迷ったら下のボタンで現地状況をそのままAntigravityへ送れます。</div>
+        <div style="font-size:13px; color:var(--text-secondary);">${esc(timingBanner)}（選択内容は端末に自動保存されます）</div>
       </div>
     `;
   }
+
+  const adv = buildTacticalAdvice({
+    spot: sp,
+    dayObj: sp.days[app.dayIdx],
+    sum,
+    fishId: app.fish,
+    timeWindow: getActiveWindow(),
+  });
+
+  const navCur = `https://www.google.com/maps/dir/?api=1&destination=${sp.lat},${sp.lon}`;
 
   const container = $('tab-onsite');
   container.innerHTML = `
     <div class="card">
       <div class="card-header">
         <div>
-          <h2 class="section-title">現地到着・3点目視チェック（${f.label}(${f.wd})）</h2>
+          <h2 class="section-title">現地到着・3点目視チェック（${f.label}(${f.wd})${isToday ? '・今日' : ''}）</h2>
           <p class="section-desc">現場で片手タップするだけで「続行／仕掛け切替／2位へ移動」を即判定</p>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-          <select id="onsiteSpotSel" class="field-select" style="width:auto; min-width:210px;">
+          ${!isToday ? `<button type="button" class="btn btn-soft btn-sm" id="btnBackToToday">📅 今日に戻る</button>` : ''}
+          <select id="onsiteSpotSel" class="field-select" style="width:auto; min-width:205px;">
             ${ranked.map((r, i) => `<option value="${esc(r.spot.id)}" ${r.spot.id === sp.id ? 'selected' : ''}>${i + 1}位: ${esc(r.spot.shortName)}（${r.sum.displayScore}点）</option>`).join('')}
           </select>
           <button type="button" class="btn btn-sm" id="btnResetOnsite">リセット</button>
@@ -1334,7 +1680,7 @@ function renderOnsiteTab() {
       <div class="check-grid">
         <div class="check-card">
           <div class="check-title">① 安全・立入規制</div>
-          <div class="check-hint">立入禁止看板・工事柵・波被り・危険な風がないか確認</div>
+          <div class="check-hint">立入禁止看板・工事柵・波被り・危険な突風がないか確認</div>
           <div class="check-btns">
             <button type="button" class="check-choice ${app.checkSafety === 'ok' ? 'active-ok' : ''}" data-chk="safety" data-val="ok">✓ 問題なし</button>
             <button type="button" class="check-choice ${app.checkSafety === 'ng' ? 'active-ng' : ''}" data-chk="safety" data-val="ng">✕ 危険・禁止</button>
@@ -1362,45 +1708,48 @@ function renderOnsiteTab() {
 
       <div style="margin-top:16px;">${verdictHtml}</div>
 
-      ${(() => {
-        const adv = buildTacticalAdvice({
-          spot: sp,
-          dayObj: sp.days[app.dayIdx],
-          sum,
-          fishId: app.fish,
-          timeWindow: getActiveWindow(),
-        });
-        return `
-          <div class="advice-panel">
-            <div class="advice-panel-title">🎯 ${esc(sp.shortName)} の立ち回り ＆ 仕掛けガイド</div>
-            <div class="advice-grid">
-              <div class="advice-item">
-                <div class="advice-item-label">🚶 立ち回り・時間帯</div>
-                <div>${esc(adv.movement)}</div>
-              </div>
-              <div class="advice-item">
-                <div class="advice-item-label">🎣 仕掛け・エサ ＆ 風波対応</div>
-                <div>${esc(adv.rig)} ${esc(adv.adjust)}</div>
-              </div>
-            </div>
+      <div class="advice-panel">
+        <div class="advice-panel-title">🎯 ${esc(sp.shortName)} の立ち回り ＆ 仕掛けガイド</div>
+        <div class="advice-grid">
+          <div class="advice-item">
+            <div class="advice-item-label">🚶 立ち回り・時間帯</div>
+            <div>${esc(adv.movement)}</div>
           </div>
-        `;
-      })()}
-
-      <div style="margin-top:16px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
-        <span style="font-size:12.5px; color:var(--text-muted);">規制メモ：${esc(sp.regulationNote)}</span>
-        <button type="button" class="btn btn-primary" id="btnOnsiteAdvice">💬 この現地状況でAIに相談（コピー）</button>
+          <div class="advice-item">
+            <div class="advice-item-label">🎣 仕掛け・エサ ＆ 風波対応</div>
+            <div>${esc(adv.rig)} ${esc(adv.adjust)}</div>
+          </div>
+        </div>
       </div>
+
+      <div style="margin-top:16px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <a href="${navCur}" target="_blank" rel="noopener noreferrer" class="btn btn-sm">🧭 ここへナビ↗</a>
+          <button type="button" class="btn btn-soft btn-sm" id="btnOnsiteQuickLog">📝 今日の釣果を30秒記録</button>
+        </div>
+        <button type="button" class="btn btn-primary" id="btnOnsiteAdvice">💬 この現地状況でAIに相談</button>
+      </div>
+      <div class="spot-note" style="margin-top:10px;">規制メモ：${esc(sp.regulationNote)}</div>
     </div>
   `;
 
+  if ($('btnBackToToday')) {
+    $('btnBackToToday').onclick = () => {
+      const todayIdx = app.forecast.dates.indexOf(jstNow.dateKey);
+      selectDayAndSpot(todayIdx >= 0 ? todayIdx : 0);
+      syncUrlParams();
+      renderAll();
+    };
+  }
+
   $('onsiteSpotSel').onchange = (e) => {
     app.checkSpotId = e.target.value;
-    app.checkSafety = null; app.checkWater = null; app.checkBait = null;
+    loadCheckState(dk, app.checkSpotId);
     renderOnsiteTab();
   };
   $('btnResetOnsite').onclick = () => {
     app.checkSafety = null; app.checkWater = null; app.checkBait = null;
+    persistCheckState();
     renderOnsiteTab();
   };
   container.querySelectorAll('[data-chk]').forEach((btn) => {
@@ -1410,25 +1759,36 @@ function renderOnsiteTab() {
       if (k === 'safety') app.checkSafety = v;
       if (k === 'water') app.checkWater = v;
       if (k === 'bait') app.checkBait = v;
+      persistCheckState();
       renderOnsiteTab();
     };
   });
   container.querySelectorAll('[data-switch-check]').forEach((btn) => {
     btn.onclick = () => {
       app.checkSpotId = btn.dataset.switchCheck;
-      app.checkSafety = null; app.checkWater = null; app.checkBait = null;
+      loadCheckState(dk, app.checkSpotId);
       renderOnsiteTab();
     };
   });
+  $('btnOnsiteQuickLog').onclick = () => openQuickLogModal(sp.id);
   $('btnOnsiteAdvice').onclick = () => copyPrompt(buildAdvicePrompt({ dayIdx: app.dayIdx, spotId: sp.id, includeOnsite: true }), '💬 現地状況 AI緊急相談プロンプト');
 }
 
 function renderIntelTab() {
-  const intel = (app.intelMaster.groups && app.intelMaster.groups[app.groupKey]) || { verifiedAt: '-', reports: [], notes: [] };
+  const intel = (app.intelMaster.groups && app.intelMaster.groups[app.groupKey]) || { verifiedAt: '', reports: [], notes: [] };
   const excl = app.forecast.excludedNotices || [];
-  const logs = (app.logsMaster.logs || []).filter((l) => !l.group || l.group === app.groupKey);
+  const logs = getAllLogsForGroup();
   const tackle = app.tackleMaster || { rods: [], reels: [], rigsAndLures: [], accessories: [] };
   const hasTackle = (tackle.rods?.length || 0) + (tackle.reels?.length || 0) + (tackle.rigsAndLures?.length || 0) > 0;
+
+  // Freshness check (>14 days old)
+  let staleIntelBadge = '';
+  if (intel.verifiedAt) {
+    const diffDays = Math.floor((Date.now() - new Date(`${intel.verifiedAt}T00:00:00+09:00`).getTime()) / 86400000);
+    if (Number.isFinite(diffDays) && diffDays >= 14) {
+      staleIntelBadge = `<span class="badge badge-warn">⚠ ${diffDays}日前・更新推奨</span>`;
+    }
+  }
 
   const container = $('tab-intel');
   container.innerHTML = `
@@ -1437,7 +1797,7 @@ function renderIntelTab() {
         <div class="card-header">
           <div>
             <h3 class="section-title">直近の実釣果・現地裏取り</h3>
-            <p class="section-desc">確認日: ${esc(intel.verifiedAt || '最新')}</p>
+            <p class="section-desc">確認日: ${esc(intel.verifiedAt || '未確認')} ${staleIntelBadge}</p>
           </div>
           <button type="button" class="btn btn-soft btn-sm" id="btnAskIntelUpdate">💬 AIに最新裏取りを依頼</button>
         </div>
@@ -1465,37 +1825,41 @@ function renderIntelTab() {
         <div class="card-header">
           <div>
             <h3 class="section-title">あなたの釣行ログ（${logs.length}件）</h3>
-            <p class="section-desc">Antigravityで記録するとこのボードにも自動同期されます</p>
+            <p class="section-desc">30秒クイック記録で気象自動入力＆AI相談にも自動連携</p>
           </div>
-          <button type="button" class="btn btn-soft btn-sm" id="btnLogTemplate">💬 釣果記録テンプレ</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btnOpenQuickLog">📝 30秒記録</button>
         </div>
         ${logs.length ? `
           <div style="display:flex; flex-direction:column; gap:10px;">
             ${logs.map((l) => {
-              const ct = (l.catches || []).map((c) => `${c.fish}${c.count ? '×' + c.count : ''}${c.sizeCm ? '(' + c.sizeCm + 'cm)' : ''}`).join(' / ') || 'ボウズ・調査';
+              const hasCatch = Array.isArray(l.catches) && l.catches.length > 0;
+              const ct = hasCatch
+                ? l.catches.map((c) => `${c.fish}${c.count ? '×' + c.count : ''}${c.sizeCm ? '(' + c.sizeCm + 'cm)' : ''}`).join(' / ')
+                : 'ボウズ・調査';
               return `
                 <div class="log-item">
                   <div style="display:flex; justify-content:space-between; gap:8px; font-weight:800;">
-                    <span>${esc(l.date)} ${esc(l.spotName)}</span>
+                    <span>${esc(l.date)} ${esc(l.spotName)} ${l._local ? '<span class="badge badge-tag" style="font-size:10px;">端末保存</span>' : ''}</span>
                     <span class="mono" style="font-size:12px; color:var(--text-muted); font-weight:500;">${esc(l.timeRange || '')}</span>
                   </div>
-                  <div style="color:var(--primary); font-weight:700;">釣果: ${esc(ct)}</div>
+                  <div style="color:${hasCatch ? 'var(--success)' : 'var(--text-muted)'}; font-weight:700;">釣果: ${esc(ct)}</div>
+                  ${l.weatherNote ? `<div style="font-size:12px; color:var(--text-muted);">気象: ${esc(l.weatherNote)}</div>` : ''}
                   ${l.rigsUsed?.length ? `<div style="font-size:12.5px; color:var(--text-secondary);">仕掛け: ${esc(l.rigsUsed.join('・'))}</div>` : ''}
                   ${l.memo ? `<div style="font-size:12.5px; color:var(--text-muted);">メモ: ${esc(l.memo)}</div>` : ''}
                 </div>
               `;
             }).join('')}
           </div>
-        ` : `<p class="section-desc">まだ釣行ログがありません。上の「釣果記録テンプレ」をコピーしてAntigravityに送ると永続保存＆この画面へ同期されます。</p>`}
+        ` : `<p class="section-desc">まだ釣行ログがありません。「📝 30秒記録」を押すと、当日の場所・風・波・水温・潮汐が自動入力された状態でサクッと記録できます。</p>`}
       </div>
 
       <div class="card">
         <div class="card-header">
           <div>
             <h3 class="section-title">登録済み 手持ちタックル</h3>
-            <p class="section-desc">登録するとAIが手持ち道具前提で仕掛け提案します</p>
+            <p class="section-desc">登録するとAI相談プロンプトへ自動添付されます</p>
           </div>
-          <button type="button" class="btn btn-soft btn-sm" id="btnTackleTemplate">💬 タックル登録テンプレ</button>
+          <button type="button" class="btn btn-soft btn-sm" id="btnTackleTemplate">💬 タックル登録</button>
         </div>
         ${hasTackle ? `
           <div style="display:flex; flex-direction:column; gap:8px; font-size:13.5px;">
@@ -1504,7 +1868,7 @@ function renderIntelTab() {
             ${tackle.rigsAndLures?.length ? `<div><strong>仕掛け・ルアー：</strong>${tackle.rigsAndLures.map((x) => esc(x)).join('、')}</div>` : ''}
             ${tackle.accessories?.length ? `<div><strong>装備：</strong>${tackle.accessories.map((x) => esc(x)).join('、')}</div>` : ''}
           </div>
-        ` : `<p class="section-desc">まだ未登録です。「タックル登録テンプレ」を使ってお持ちの竿・リールをAntigravityに伝えると、ここに自動反映されます。</p>`}
+        ` : `<p class="section-desc">まだ未登録です。「💬 タックル登録」でお持ちの竿・リールをAntigravityへ伝えると永続保存＆自動連携されます。</p>`}
         <div style="margin-top:14px; padding-top:12px; border-top:1px dashed var(--border);">
           <button type="button" class="btn btn-sm" id="btnAddSpotTemplate">＋ 新しいマイポイント追加をAIに依頼</button>
         </div>
@@ -1513,9 +1877,124 @@ function renderIntelTab() {
   `;
 
   $('btnAskIntelUpdate').onclick = () => copyPrompt(`${app.forecast.title}の最新釣果と立入禁止・工事規制をWeb裏取りして、常設SHORE BIボード（intel.json）も更新して！`, '💬 最新裏取り依頼プロンプト');
-  $('btnLogTemplate').onclick = () => copyPrompt(`釣果を記録して、常設SHORE BIボードにも反映して！\n・日付: YYYY-MM-DD\n・場所: （例：平磯港 / 涸沼川河口）\n・時間: 06:00-10:00\n・釣果: （例：カサゴ3匹 18cm、ハゼ5匹）\n・仕掛け: （例：足元胴突き 青イソメ）\n・メモ: （風・駐車場・気づきなど）`, '💬 釣果ログ記録テンプレート');
+  $('btnOpenQuickLog').onclick = () => openQuickLogModal(app.checkSpotId || getDayWinner(app.dayIdx)?.spot.id);
   $('btnTackleTemplate').onclick = () => copyPrompt(`手持ちのタックルを登録して、常設SHORE BIボードにも反映して！\n・竿: （例：エギングロッド 8.6ft M）\n・リール/ライン: （例：2500番スピニング PE0.8号＋リーダー3号）\n・手持ち仕掛け/ルアー: （例：胴突き、サビキ4号、メタルジグ20g）`, '💬 タックル登録テンプレート');
   $('btnAddSpotTemplate').onclick = () => copyPrompt(`新しい釣り場をマイポイントに登録して、常設SHORE BIボードにも反映して！\n・場所名またはGoogleマップURL: \n・入れたいグループ: （大洗 / 館山 / 新規エリア名）`, '💬 マイポイント追加テンプレート');
+}
+
+// ============================================================================
+// 30-Second Quick Catch Log Modal
+// ============================================================================
+
+function openQuickLogModal(spotId) {
+  if (!app.forecast) return;
+  const sp = app.forecast.spots.find((s) => s.id === spotId) || app.forecast.spots[0];
+  const dayObj = sp.days[app.dayIdx];
+  const sum = evalSpotInWindow(sp, app.dayIdx);
+  app.qlSpotId = sp.id;
+  app.qlHit = true;
+  app.qlFishes.clear();
+  app.qlRigs.clear();
+
+  const wx = weatherInfo(sum.weatherCode);
+  const waveTxt = sum.effWave !== null ? `波${sum.effWave}m` : '';
+  const tempTxt = sum.seaTemp !== null ? `水温${sum.seaTemp}℃` : '';
+  const weatherSummary = `${wx.label} / ${sum.windDirJa}${sum.effWind}m/s / ${waveTxt} ${tempTxt} / ${dayObj.tideName}`.replace(/\s+/g, ' ').trim();
+
+  $('quickLogMeta').innerHTML = `<strong>${esc(dayObj.dateKey)} ・ ${esc(sp.name)}</strong><br>自動取得気象: ${esc(weatherSummary)}`;
+  $('quickLogMeta').dataset.weatherSummary = weatherSummary;
+  $('qlFishExtra').value = '';
+  $('qlMemo').value = '';
+
+  const renderChips = () => {
+    $('qlOutcomeHit').className = `check-choice ${app.qlHit ? 'active-ok' : ''}`;
+    $('qlOutcomeSkunk').className = `check-choice ${!app.qlHit ? 'active-warn' : ''}`;
+    $('qlCatchArea').hidden = !app.qlHit;
+
+    $('qlFishChips').innerHTML = QUICK_FISH_CHIPS.map((f) =>
+      `<button type="button" class="pick-chip ${app.qlFishes.has(f) ? 'active' : ''}" data-ql-f="${esc(f)}">${esc(f)}</button>`
+    ).join('');
+    $('qlFishChips').querySelectorAll('button').forEach((b) => {
+      b.onclick = () => {
+        const v = b.dataset.qlF;
+        if (app.qlFishes.has(v)) app.qlFishes.delete(v); else app.qlFishes.add(v);
+        renderChips();
+      };
+    });
+
+    $('qlRigChips').innerHTML = QUICK_RIG_CHIPS.map((r) =>
+      `<button type="button" class="pick-chip ${app.qlRigs.has(r) ? 'active' : ''}" data-ql-r="${esc(r)}">${esc(r)}</button>`
+    ).join('');
+    $('qlRigChips').querySelectorAll('button').forEach((b) => {
+      b.onclick = () => {
+        const v = b.dataset.qlR;
+        if (app.qlRigs.has(v)) app.qlRigs.delete(v); else app.qlRigs.add(v);
+        renderChips();
+      };
+    });
+  };
+
+  $('qlOutcomeHit').onclick = () => { app.qlHit = true; renderChips(); };
+  $('qlOutcomeSkunk').onclick = () => { app.qlHit = false; renderChips(); };
+  renderChips();
+
+  const buildEntry = () => {
+    const catches = [];
+    if (app.qlHit) {
+      app.qlFishes.forEach((f) => catches.push({ fish: f, count: 1 }));
+      const extra = $('qlFishExtra').value.trim();
+      if (extra) catches.push({ fish: extra });
+      if (catches.length === 0) catches.push({ fish: '魚ヒット（詳細未入力）' });
+    }
+    const win = getActiveWindow();
+    const checkSummary = [
+      app.checkWater === 'good' ? '水色良好' : app.checkWater === 'muddy' ? '激濁り' : '',
+      app.checkBait === 'yes' ? 'ベイトあり' : app.checkBait === 'no' ? 'ベイト静か' : '',
+    ].filter(Boolean).join('・');
+    const memoParts = [$('qlMemo').value.trim(), checkSummary ? `現地:${checkSummary}` : ''].filter(Boolean);
+
+    return {
+      id: `${dayObj.dateKey}_${sp.id}_${Date.now()}`,
+      date: dayObj.dateKey,
+      group: app.groupKey,
+      spotId: sp.id,
+      spotName: sp.name,
+      timeRange: win.short,
+      weatherNote: $('quickLogMeta').dataset.weatherSummary || '',
+      catches,
+      rigsUsed: Array.from(app.qlRigs),
+      memo: memoParts.join(' / '),
+      _local: true,
+    };
+  };
+
+  $('btnSaveLogLocal').onclick = () => {
+    saveLocalLog(buildEntry());
+    $('quickLogModal').classList.remove('open');
+    renderAll();
+    showToast('釣果ログをこの端末に保存しました！');
+  };
+
+  $('btnSaveAndSyncLog').onclick = () => {
+    const entry = buildEntry();
+    saveLocalLog(entry);
+    $('quickLogModal').classList.remove('open');
+    renderAll();
+    const ctTxt = entry.catches.length ? entry.catches.map((c) => c.fish).join('、') : 'ボウズ・調査';
+    const syncPrompt = [
+      '以下の釣果ログをスキルと常設SHORE BIボード（fishing_logs.json）に永続記録して！',
+      `・日付: ${entry.date}`,
+      `・場所: ${entry.spotName} (${entry.spotId} / group:${entry.group})`,
+      `・時間帯: ${entry.timeRange}`,
+      `・気象: ${entry.weatherNote}`,
+      `・釣果: ${ctTxt}`,
+      `・仕掛け: ${entry.rigsUsed.join('、') || '未入力'}`,
+      `・メモ: ${entry.memo || 'なし'}`,
+    ].join('\n');
+    copyPrompt(syncPrompt, '💬 釣果ログ同期プロンプト（端末には保存済み）');
+  };
+
+  $('quickLogModal').classList.add('open');
 }
 
 function renderAll() {
@@ -1531,53 +2010,94 @@ function renderAll() {
 // Data Loading, PWA & Init
 // ============================================================================
 
-async function loadForecast({ forceRefresh = false } = {}) {
-  $('loadingState').hidden = false;
-  $('loadingText').textContent = `${app.spotsMaster.groups[app.groupKey].title} の最新14日間予報を取得中...`;
-  document.querySelectorAll('.tab-panel').forEach((p) => { p.hidden = true; });
-  $('liveStatusText').textContent = '取得中...';
+async function loadForecast({ forceRefresh = false, fallbackGroup = null, applyUrlDay = false } = {}) {
+  if (!app.spotsMaster) {
+    $('loadingSpinner').hidden = true;
+    $('loadingText').textContent = 'スポット定義を読み込めていません。再試行してください。';
+    $('btnRetryLoad').hidden = false;
+    return;
+  }
+
+  app.isLoading = true;
+  $('btnRefresh').disabled = true;
+  $('btnRefresh').textContent = '↻ 更新中';
+
+  const hasExisting = !!app.forecast && app.forecast.groupKey === app.groupKey;
+  if (!hasExisting) {
+    $('loadingState').hidden = false;
+    $('loadingSpinner').hidden = false;
+    $('btnRetryLoad').hidden = true;
+    $('loadingText').textContent = `${app.spotsMaster.groups[app.groupKey].title} の最新14日間予報を取得中...`;
+    document.querySelectorAll('.tab-panel').forEach((p) => { p.hidden = true; });
+  }
+  $('liveStatusText').textContent = '更新中...';
 
   try {
     const grp = app.spotsMaster.groups[app.groupKey];
     app.forecast = await fetchGroupForecast(app.groupKey, grp, { forceRefresh });
 
-    const urlDay = new URLSearchParams(window.location.search).get('day');
-    if (urlDay) {
-      const idx = app.forecast.dates.indexOf(urlDay);
-      if (idx >= 0) app.dayIdx = idx;
+    const jstToday = getJstNowParts().dateKey;
+    if (applyUrlDay) {
+      const urlDay = new URLSearchParams(window.location.search).get('day');
+      if (urlDay) {
+        const idx = app.forecast.dates.indexOf(urlDay);
+        if (idx >= 0) app.dayIdx = idx;
+      }
+    } else if (app.forecast.offlineFallback) {
+      // Auto-seek to today JST when displaying stale offline cache
+      const todayIdx = app.forecast.dates.indexOf(jstToday);
+      if (todayIdx >= 0) app.dayIdx = todayIdx;
     }
 
-    const wTop = getDayWinner(app.dayIdx);
-    if (wTop) {
-      app.hour = wTop.sum.bestHour;
-      if (!app.checkSpotId) app.checkSpotId = wTop.spot.id;
-    }
+    if (app.dayIdx >= app.forecast.dates.length) app.dayIdx = 0;
+
+    selectDayAndSpot(app.dayIdx, app.checkSpotId);
 
     const dot = $('liveStatusDot');
+    const banner = $('offlineBanner');
     if (app.forecast.offlineFallback) {
-      $('liveStatusText').textContent = `オフライン表示 (${app.forecast.fetchedAtJst}取得分)`;
+      const expired = !app.forecast.dates.includes(jstToday);
+      $('liveStatusText').textContent = `オフライン (${app.forecast.fetchedAtJst}取得分)`;
       if (dot) dot.style.background = 'var(--warning)';
+      banner.hidden = false;
+      banner.textContent = expired
+        ? `⚠ オフラインのため過去のキャッシュ予報（${app.forecast.fetchedAtJst}取得）を表示中です。電波回復後に「↻ 最新」を押してください。`
+        : `📡 オフライン表示中（${app.forecast.fetchedAtJst}取得のキャッシュを使用）。現地3点チェック＆30秒ログはそのまま使えます。`;
     } else {
-      $('liveStatusText').textContent = `予報 ${app.forecast.fetchedAtJst}更新${app.forecast.fromCache ? ' (キャッシュ)' : ''}`;
+      $('liveStatusText').textContent = `予報 ${app.forecast.fetchedAtJst}更新${app.forecast.fromCache ? '(キャッシュ)' : ''}`;
       if (dot) dot.style.background = 'var(--success)';
+      banner.hidden = true;
     }
+
     $('loadingState').hidden = true;
     renderAll();
     switchTab(app.tab);
-    syncUrlParams();
   } catch (err) {
-    $('loadingText').textContent = `予報取得エラー: ${err.message}（再読み込みをお試しください）`;
-    $('liveStatusText').textContent = '取得失敗';
+    if (fallbackGroup && Object.hasOwn(app.spotsMaster.groups, fallbackGroup)) {
+      app.groupKey = fallbackGroup;
+      renderControls();
+    }
+    if (hasExisting) {
+      showToast(`更新に失敗しました（既存データを保持）: ${err.message}`);
+      $('liveStatusText').textContent = `予報 ${app.forecast.fetchedAtJst}更新`;
+    } else {
+      $('loadingSpinner').hidden = true;
+      $('loadingText').textContent = `予報取得エラー: ${err.message}（電波状況を確認して再試行してください）`;
+      $('btnRetryLoad').hidden = false;
+      $('liveStatusText').textContent = '取得失敗';
+    }
+  } finally {
+    app.isLoading = false;
+    $('btnRefresh').disabled = false;
+    $('btnRefresh').textContent = '↻ 最新';
   }
 }
 
 function initPwa() {
   if ('serviceWorker' in navigator) {
-    window.addEventListener('load', () => {
-      navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {
-        // ignore SW registration failure in unsupported contexts
-      });
-    });
+    const regSw = () => navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
+    if (document.readyState === 'complete') regSw();
+    else window.addEventListener('load', regSw);
   }
 
   const installBtn = $('btnInstallApp');
@@ -1630,32 +2150,36 @@ function initPwa() {
       deferredPrompt.prompt();
       const choice = await deferredPrompt.userChoice;
       deferredPrompt = null;
-      if (choice && choice.outcome === 'accepted') {
-        installBtn.hidden = true;
-      }
+      if (choice && choice.outcome === 'accepted') installBtn.hidden = true;
     } else {
       showGuideModal();
     }
   };
 
   $('btnCloseInstallModal').onclick = () => installModal.classList.remove('open');
-  installModal.onclick = (e) => {
-    if (e.target === installModal) installModal.classList.remove('open');
-  };
+  installModal.onclick = (e) => { if (e.target === installModal) installModal.classList.remove('open'); };
+}
+
+function applyThemeColorMeta(isDark) {
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', isDark ? '#0a141d' : '#0a6c86');
 }
 
 function initTheme() {
-  const saved = localStorage.getItem('shore_bi_theme');
+  const saved = lsGet('shore_bi_theme');
   const dark = saved ? saved === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   $('btnTheme').textContent = dark ? '☀ 明るく' : '🌙 暗転';
+  applyThemeColorMeta(dark);
 
   $('btnTheme').onclick = () => {
     const isDark = document.documentElement.dataset.theme === 'dark';
     const next = isDark ? 'light' : 'dark';
     document.documentElement.dataset.theme = next;
-    localStorage.setItem('shore_bi_theme', next);
+    lsSet('shore_bi_theme', next);
     $('btnTheme').textContent = next === 'dark' ? '☀ 明るく' : '🌙 暗転';
+    applyThemeColorMeta(next === 'dark');
+    if (app.forecast) renderAll();
   };
 }
 
@@ -1667,22 +2191,52 @@ async function init() {
     btn.onclick = () => switchTab(btn.dataset.tab);
   });
   $('btnRefresh').onclick = () => loadForecast({ forceRefresh: true });
-  $('btnCloseModal').onclick = () => $('promptModal').classList.remove('open');
-  $('promptModal').onclick = (e) => {
-    if (e.target === $('promptModal')) $('promptModal').classList.remove('open');
+  $('btnRetryLoad').onclick = () => {
+    if (!app.spotsMaster) init();
+    else loadForecast({ forceRefresh: true });
   };
+
+  $('btnCloseModal').onclick = () => $('promptModal').classList.remove('open');
+  $('promptModal').onclick = (e) => { if (e.target === $('promptModal')) $('promptModal').classList.remove('open'); };
+  $('btnCloseQuickLog').onclick = () => $('quickLogModal').classList.remove('open');
+  $('quickLogModal').onclick = (e) => { if (e.target === $('quickLogModal')) $('quickLogModal').classList.remove('open'); };
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      $('promptModal').classList.remove('open');
+      $('installModal').classList.remove('open');
+      $('quickLogModal').classList.remove('open');
+    }
+  });
+
   $('btnCopyAgain').onclick = async () => {
+    let ok = false;
     try {
-      await navigator.clipboard.writeText($('modalTextarea').value);
-      showToast('もう一度コピーしました！');
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText($('modalTextarea').value);
+        ok = true;
+      }
     } catch {
+      ok = false;
+    }
+    if (!ok) {
+      $('modalTextarea').focus();
       $('modalTextarea').select();
-      document.execCommand('copy');
+      try { ok = document.execCommand('copy'); } catch { ok = false; }
+    }
+    if (ok) {
+      $('promptModalStatus').textContent = '※ コピーしました！そのままAntigravityへ貼り付けてください';
       showToast('コピーしました！');
+    } else {
+      $('promptModalStatus').textContent = '※ 自動コピー不可の環境です。テキストを長押しして全選択→コピーしてください';
+      showToast('手動でテキストをコピーしてください');
     }
   };
 
-  const fetchJson = (p, fallback) => fetch(p, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : fallback)).catch(() => fallback);
+  const fetchJson = (p, fallback) => fetch(p, { cache: 'no-store' })
+    .then((r) => (r.ok ? r.json() : fallback))
+    .catch(() => fallback);
+
   const [spots, logs, tackle, intel] = await Promise.all([
     fetchJson('./data/my_spots.json', null),
     fetchJson('./data/fishing_logs.json', { logs: [] }),
@@ -1691,47 +2245,53 @@ async function init() {
   ]);
 
   if (!spots || !spots.groups) {
-    $('loadingText').textContent = 'data/my_spots.json の読み込みに失敗しました。';
+    $('loadingSpinner').hidden = true;
+    $('loadingText').textContent = 'スポット設定（data/my_spots.json）の読み込みに失敗しました。通信環境を確認して再試行してください。';
+    $('btnRetryLoad').hidden = false;
+    $('liveStatusText').textContent = '読込失敗';
     return;
   }
 
   app.spotsMaster = spots;
-  app.logsMaster = logs;
-  app.tackleMaster = tackle;
-  app.intelMaster = intel;
+  app.logsMaster = logs || { logs: [] };
+  app.tackleMaster = tackle || { rods: [], reels: [], rigsAndLures: [], accessories: [] };
+  app.intelMaster = intel || { groups: {} };
 
   const params = new URLSearchParams(window.location.search);
-  const savedGroup = localStorage.getItem('shore_bi_pref_group');
-  const savedFish = localStorage.getItem('shore_bi_pref_fish');
-  const savedTw = localStorage.getItem('shore_bi_pref_tw');
-  const savedStart = Number(localStorage.getItem('shore_bi_pref_tw_start') ?? 6);
-  const savedEnd = Number(localStorage.getItem('shore_bi_pref_tw_end') ?? 12);
+  const savedGroup = lsGet('shore_bi_pref_group');
+  const savedFish = lsGet('shore_bi_pref_fish');
+  const savedTw = lsGet('shore_bi_pref_tw');
+  const savedStart = Number(lsGet('shore_bi_pref_tw_start', '6'));
+  const savedEnd = Number(lsGet('shore_bi_pref_tw_end', '12'));
 
-  const reqGroup = params.get('group') || savedGroup || 'oarai';
-  app.groupKey = spots.groups[reqGroup] ? reqGroup : Object.keys(spots.groups)[0];
+  const reqGroup = params.get('group') || savedGroup || spots.activeGroup || 'oarai';
+  app.groupKey = Object.hasOwn(spots.groups, reqGroup) ? reqGroup : Object.keys(spots.groups)[0];
 
   const reqFish = params.get('fish') || savedFish || 'bouzu_escape';
-  app.fish = (reqFish === 'best' || FISH_MAP[reqFish]) ? reqFish : 'bouzu_escape';
+  app.fish = (reqFish === 'best' || Object.hasOwn(FISH_MAP, reqFish)) ? reqFish : 'bouzu_escape';
 
+  const clampH = (v, def) => (Number.isFinite(v) ? Math.max(0, Math.min(23, Math.trunc(v))) : def);
   const reqTw = params.get('tw') || savedTw || 'all';
   if (/^\d{1,2}-\d{1,2}$/.test(reqTw)) {
     const [sH, eH] = reqTw.split('-').map(Number);
     app.timeWindow = 'custom';
-    app.customStart = Math.max(0, Math.min(23, sH));
-    app.customEnd = Math.max(0, Math.min(23, eH));
+    app.customStart = clampH(sH, 6);
+    app.customEnd = clampH(eH, 12);
   } else if (reqTw === 'custom') {
     app.timeWindow = 'custom';
-    app.customStart = Number.isFinite(savedStart) ? savedStart : 6;
-    app.customEnd = Number.isFinite(savedEnd) ? savedEnd : 12;
-  } else if (TIME_WINDOWS[reqTw]) {
+    app.customStart = clampH(savedStart, 6);
+    app.customEnd = clampH(savedEnd, 12);
+  } else if (Object.hasOwn(TIME_WINDOWS, reqTw)) {
     app.timeWindow = reqTw;
+  } else {
+    app.timeWindow = 'all';
   }
 
   const reqTab = params.get('tab');
   if (['calendar', 'ranking', 'onsite', 'intel'].includes(reqTab)) app.tab = reqTab;
 
   renderControls();
-  await loadForecast({ forceRefresh: false });
+  await loadForecast({ forceRefresh: false, applyUrlDay: true });
 }
 
 init();

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>SHORE BI — 関東ショア釣行コパイロット</title>
-  <meta name="description" content="大洗・館山エリアのピンポイント14日間ライブ比較（風裏・波裏・潮汐・ボウズ逃れ）＆現地3点チェック・Antigravity AI作戦連携アプリ" />
+  <meta name="description" content="大洗・館山エリアのピンポイント14日間ライブ比較（風裏・波向・タイドグラフ・天気・ボウズ逃れ）＆現地3点チェック・30秒釣果ログ・AI作戦連携アプリ" />
   <meta name="theme-color" content="#0a6c86" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -35,7 +35,7 @@
             <span id="liveStatusText">予報読込中...</span>
           </span>
           <button id="btnInstallApp" type="button" class="icon-btn icon-btn-accent" hidden title="ホーム画面・デスクトップにアプリとしてインストール">📲 アプリ化</button>
-          <button id="btnRefresh" type="button" class="icon-btn" title="Open-Meteoから最新予報を再取得">↻ 最新取得</button>
+          <button id="btnRefresh" type="button" class="icon-btn" title="Open-Meteoから最新予報を再取得">↻ 最新</button>
           <button id="btnTheme" type="button" class="icon-btn" title="ライト／ダーク切替">🌙 暗転</button>
         </div>
       </div>
@@ -50,6 +50,7 @@
           <label for="timeWindowSelect">時間帯</label>
           <select id="timeWindowSelect" class="field-select">
             <option value="all">終日（0〜23時）</option>
+            <option value="dawn">深夜〜朝（2〜8時）</option>
             <option value="morning">朝〜午前（5〜11時）</option>
             <option value="daytime">日中（9〜16時）</option>
             <option value="afternoon">午後〜夕（13〜19時）</option>
@@ -64,29 +65,32 @@
         </div>
       </div>
     </div>
-
-    <nav class="tabs-bar" aria-label="画面切替">
-      <div class="tabs-inner">
-        <button type="button" class="tab-btn active" data-tab="calendar">
-          <span aria-hidden="true">📅</span><span>いつ行く？</span>
-        </button>
-        <button type="button" class="tab-btn" data-tab="ranking">
-          <span aria-hidden="true">🏆</span><span>どこ行く？</span>
-        </button>
-        <button type="button" class="tab-btn" data-tab="onsite">
-          <span aria-hidden="true">✅</span><span>現地チェック</span>
-        </button>
-        <button type="button" class="tab-btn" data-tab="intel">
-          <span aria-hidden="true">📝</span><span>裏取り・ログ</span>
-        </button>
-      </div>
-    </nav>
   </header>
 
+  <nav class="tabs-bar" aria-label="画面切替">
+    <div class="tabs-inner">
+      <button type="button" class="tab-btn active" data-tab="calendar">
+        <span aria-hidden="true">📅</span><span>いつ行く？</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="ranking">
+        <span aria-hidden="true">🏆</span><span>どこ行く？</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="onsite">
+        <span aria-hidden="true">✅</span><span>現地チェック</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="intel">
+        <span aria-hidden="true">📝</span><span>裏取り・ログ</span>
+      </button>
+    </div>
+  </nav>
+
   <main class="container">
+    <div id="offlineBanner" class="offline-banner" hidden></div>
+
     <div id="loadingState" class="loading-state">
-      <div class="spinner"></div>
+      <div id="loadingSpinner" class="spinner"></div>
       <div id="loadingText">Open-Meteoから最新14日間予報を取得しています...</div>
+      <button id="btnRetryLoad" type="button" class="btn btn-primary" hidden style="margin-top:14px;">↻ 再試行する</button>
     </div>
 
     <section id="tab-calendar" class="tab-panel active" hidden></section>
@@ -95,27 +99,29 @@
     <section id="tab-intel" class="tab-panel" hidden></section>
 
     <footer class="disclaimer">
-      ※ 気象・海象は Open-Meteo ライブ予報、潮位は4分潮概算モデル（±15〜25cm誤差あり）を使用しています。地磯・干潟では必ず気象庁公式潮位表・最新の現地立入禁止看板をご確認ください。第2週（8〜14日目）は波高・うねり・水温が未反映の長期目安です。
+      ※ 気象・海象は Open-Meteo ライブ予報（風・突風・波向・うねり・気温/体感・72h流域雨量）、潮位は4分潮概算モデル（±15〜25cm誤差あり）を使用しています。地磯・干潟では必ず気象庁公式潮位表・最新の現地立入禁止看板をご確認ください。第2週（8〜14日目）は確定潮汐＋長期天気＋第1週最終日の水温目安です。
     </footer>
   </main>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
+  <!-- AI Consultation / Copy Fallback Modal -->
   <div id="promptModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
     <div class="modal-sheet">
       <div class="topbar-row">
         <h2 id="modalTitle" class="section-title">💬 Antigravity AI 相談プロンプト</h2>
         <button id="btnCloseModal" type="button" class="icon-btn">✕ 閉じる</button>
       </div>
-      <p class="section-desc">下のテキストをそのままAntigravityのチャットに貼り付けると、この条件に合わせた仕掛け・時合・移動プランを即アドバイスします。</p>
+      <p class="section-desc">下のテキストをそのままAntigravityのチャットに貼り付けると、この条件・手持ちタックル・過去実績を踏まえて即アドバイスします。</p>
       <textarea id="modalTextarea" class="modal-textarea" readonly></textarea>
       <div class="topbar-row">
-        <span class="brand-sub">※ クリップボードにも自動コピー済みです</span>
-        <button id="btnCopyAgain" type="button" class="btn btn-primary btn-sm">📋 もう一度コピー</button>
+        <span id="promptModalStatus" class="brand-sub"></span>
+        <button id="btnCopyAgain" type="button" class="btn btn-primary btn-sm">📋 コピーする</button>
       </div>
     </div>
   </div>
 
+  <!-- PWA Install Guide Modal -->
   <div id="installModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="installModalTitle">
     <div class="modal-sheet">
       <div class="topbar-row">
@@ -124,6 +130,46 @@
       </div>
       <p class="section-desc">ホーム画面やデスクトップに追加すると、アドレスバーなしの専用アプリとして起動でき、電波が弱い釣り場でもオフラインで開けます。</p>
       <div id="installGuideBody" class="install-steps"></div>
+    </div>
+  </div>
+
+  <!-- 30-Second Quick Catch Log Modal -->
+  <div id="quickLogModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="quickLogTitle">
+    <div class="modal-sheet">
+      <div class="topbar-row">
+        <h2 id="quickLogTitle" class="section-title">📝 30秒クイック釣果記録</h2>
+        <button id="btnCloseQuickLog" type="button" class="icon-btn">✕ 閉じる</button>
+      </div>
+      <div id="quickLogMeta" class="install-step" style="font-size:12.5px;"></div>
+
+      <div class="ql-field">
+        <div class="ql-label">結果</div>
+        <div class="check-btns">
+          <button type="button" class="check-choice active-ok" id="qlOutcomeHit">🐟 釣れた！</button>
+          <button type="button" class="check-choice" id="qlOutcomeSkunk">🌊 ボウズ・調査</button>
+        </div>
+      </div>
+
+      <div id="qlCatchArea" class="ql-field">
+        <div class="ql-label">釣れた魚（複数タップOK）</div>
+        <div id="qlFishChips" class="chip-grid"></div>
+        <input id="qlFishExtra" type="text" class="field-input" placeholder="その他・匹数サイズ（例：カサゴ3匹 20cm、ハゼ5匹）" />
+      </div>
+
+      <div class="ql-field">
+        <div class="ql-label">効いた仕掛け・エサ（複数タップOK）</div>
+        <div id="qlRigChips" class="chip-grid"></div>
+      </div>
+
+      <div class="ql-field">
+        <div class="ql-label">現地メモ（任意）</div>
+        <input id="qlMemo" type="text" class="field-input" placeholder="例：夕マヅメに堤防キワで連発、駐車場空きあり" />
+      </div>
+
+      <div class="topbar-row" style="margin-top:4px;">
+        <button type="button" class="btn" id="btnSaveLogLocal">💾 この端末に保存</button>
+        <button type="button" class="btn btn-primary" id="btnSaveAndSyncLog">💾 保存＋AI同期コピー</button>
+      </div>
     </div>
   </div>
 

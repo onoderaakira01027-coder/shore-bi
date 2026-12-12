@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'shore-bi-v5';
+const CACHE_VERSION = 'shore-bi-v6';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -6,6 +6,10 @@ const SHELL_ASSETS = [
   './js/app.js',
   './js/scoring.js',
   './manifest.webmanifest',
+  './data/my_spots.json',
+  './data/fishing_logs.json',
+  './data/my_tackle.json',
+  './data/intel.json',
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/icon-maskable-512.png',
@@ -33,12 +37,26 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
 
   const url = new URL(req.url);
-  // Let cross-origin APIs (Open-Meteo, Google Fonts) pass straight through
   if (url.origin !== self.location.origin) return;
 
-  // Network-first for synced JSON data & HTML so updates appear immediately, falling back to cache offline
-  const isDataOrDoc = url.pathname.includes('/data/') || req.mode === 'navigate' || url.pathname.endsWith('.html');
-  if (isDataOrDoc) {
+  // 1. Navigation requests: Network-first, fallback to cached index.html
+  if (req.mode === 'navigate') {
+    event.respondWith(
+      fetch(req)
+        .then((res) => {
+          if (res && res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE_VERSION).then((c) => c.put('./index.html', copy));
+          }
+          return res;
+        })
+        .catch(() => caches.match('./index.html').then((hit) => hit || caches.match('./')))
+    );
+    return;
+  }
+
+  // 2. JSON data files: Network-first, fallback strictly to cached JSON (NEVER return HTML!)
+  if (url.pathname.includes('/data/') || url.pathname.endsWith('.json') || url.pathname.endsWith('.webmanifest')) {
     event.respondWith(
       fetch(req)
         .then((res) => {
@@ -48,22 +66,41 @@ self.addEventListener('fetch', (event) => {
           }
           return res;
         })
-        .catch(() => caches.match(req).then((hit) => hit || caches.match('./index.html')))
+        .catch(() => caches.match(req).then((hit) => hit || new Response(JSON.stringify({ offline: true }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        })))
     );
     return;
   }
 
-  // Stale-while-revalidate for JS/CSS/Icons
+  // 3. JS & CSS: Network-first so deploys never cause HTML/JS/CSS version mismatch
+  if (url.pathname.endsWith('.js') || url.pathname.endsWith('.css')) {
+    event.respondWith(
+      fetch(req)
+        .then((res) => {
+          if (res && res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE_VERSION).then((c) => c.put(req, copy));
+          }
+          return res;
+        })
+        .catch(() => caches.match(req))
+    );
+    return;
+  }
+
+  // 4. Static icons/media: Cache-first with background refresh
   event.respondWith(
     caches.match(req).then((cached) => {
-      const networkFetch = fetch(req).then((res) => {
+      const net = fetch(req).then((res) => {
         if (res && res.ok) {
           const copy = res.clone();
           caches.open(CACHE_VERSION).then((c) => c.put(req, copy));
         }
         return res;
       }).catch(() => cached);
-      return cached || networkFetch;
+      return cached || net;
     })
   );
 });

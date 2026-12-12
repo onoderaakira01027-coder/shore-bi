@@ -1,11 +1,17 @@
 {
-  "version": "1.2",
-  "activeGroup": "tateyama",
+  "version": "2.0",
+  "activeGroup": "oarai",
   "groups": {
     "tateyama": {
-      "title": "館山エリア ピンポイント比較（7箇所）",
-      "region": "東京湾",
+      "title": "館山エリア ピンポイント比較",
+      "region": "南房総・館山湾",
       "areaId": "south_boso",
+      "baitShop": {
+        "name": "マリンスポット釣吉（24時間営業）",
+        "hours": "24時間年中無休",
+        "lat": 35.0329,
+        "lon": 139.8456
+      },
       "tidePort": {
         "name": "館山（布良基準・概算4分潮）",
         "m2Amp": 41,
@@ -28,12 +34,16 @@
           "marineLat": 34.992,
           "marineLon": 139.840,
           "pointType": "pier",
-          "castBearing": 270,
-          "windShelterRanges": [[60, 150]],
+          "castBearing": 180,
+          "castRestricted": true,
+          "windShelterRanges": [[30, 120]],
+          "windShelterFactor": 0.90,
           "waveShelterFactor": 0.55,
+          "waveExposedRanges": [[210, 310]],
           "fishBonus": { "bouzu_escape": 10, "aji": 8, "bigfin_squid": 5, "black_bream": 6, "blue_runner": 4 },
+          "access": { "parking": "新井海岸無料P（徒歩3分）", "toilet": "なぎさの駅たてやま内トイレあり", "toiletWarning": false },
           "regulationStatus": "open_with_rules",
-          "regulationNote": "市ルール下で開放中：歩道側・先端左右は禁止、オーバーヘッド遠投厳禁、竿1人2本まで、新井海岸P利用"
+          "regulationNote": "市ルール下で開放中：歩道側（北側）・先端左右は禁止、オーバーヘッド遠投厳禁、竿1人2本まで（南側へ足元〜チョイ投げ中心）"
         },
         {
           "id": "okinoshima_seawall",
@@ -46,8 +56,11 @@
           "pointType": "pier",
           "castBearing": 0,
           "windShelterRanges": [[140, 240]],
+          "windShelterFactor": 0.72,
           "waveShelterFactor": 0.62,
+          "waveExposedRanges": [[260, 360], [0, 45]],
           "fishBonus": { "bouzu_escape": 8, "mebaru": 8, "bigfin_squid": 7, "aji": 5, "blue_runner": 5 },
+          "access": { "parking": "沖ノ島入口周辺P（混雑時注意）", "toilet": "入口公衆トイレあり", "toiletWarning": false },
           "regulationStatus": "open",
           "regulationNote": "開放中（24h）。南〜南西風の風裏になりやすい。自衛隊基地側の立入禁止区域と駐車マナー厳守"
         },
@@ -62,10 +75,13 @@
           "pointType": "surf",
           "castBearing": 270,
           "windShelterRanges": [[45, 135]],
+          "windShelterFactor": 0.90,
           "waveShelterFactor": 0.60,
+          "waveExposedRanges": [[210, 320]],
           "fishBonus": { "bouzu_escape": 5, "hirame": 7, "magochi": 8, "seabass": 5 },
+          "access": { "parking": "海岸沿い無料P複数あり", "toilet": "海岸公衆トイレあり", "toiletWarning": false },
           "regulationStatus": "open",
-          "regulationNote": "開放中（夏季海水浴期間外）。遠浅サーフ＋ヘッドランド。東風で穏やか、西風で波立ちやすい"
+          "regulationNote": "開放中（夏季海水浴期間外）。遠浅サーフ＋ヘッドランド。東風で穏やか、西風・西うねりで波立ちやすい"
         },
         {
           "id": "tomiura_new_port",
@@ -75,11 +91,14 @@
           "lon": 139.8278,
           "marineLat": 35.035,
           "marineLon": 139.812,
-          "pointType": "bay",
+          "pointType": "pier",
           "castBearing": 225,
           "windShelterRanges": [[340, 360], [0, 110]],
+          "windShelterFactor": 0.65,
           "waveShelterFactor": 0.50,
+          "waveExposedRanges": [[190, 275]],
           "fishBonus": { "bouzu_escape": 10, "aji": 9, "bigfin_squid": 6, "mebaru": 6, "black_bream": 6 },
+          "access": { "parking": "指定駐車スペース利用（路上駐車厳禁）", "toilet": "港内トイレあり（夜間・季節により閉鎖注意）", "toiletWarning": false },
           "regulationStatus": "partial_restricted",
           "regulationNote": "一部立入禁止あり（西堤防・北ケイセン側等NG）。北〜東風の最強風裏。開放エリア・指定Pのみ利用可"
         },
@@ -94,8 +113,11 @@
           "pointType": "pier",
           "castBearing": 270,
           "windShelterRanges": [[30, 140]],
+          "windShelterFactor": 0.68,
           "waveShelterFactor": 0.52,
+          "waveExposedRanges": [[220, 300]],
           "fishBonus": { "bouzu_escape": 9, "black_bream": 7, "mebaru": 7, "bigfin_squid": 6, "aji": 5 },
+          "access": { "parking": "港内指定Pあり", "toilet": "公衆トイレあり", "toiletWarning": false },
           "regulationStatus": "open",
           "regulationNote": "開放中（トイレ・指定Pあり）。北東〜東風に強い。漁業作業船の通行・係留優先"
         },
@@ -110,10 +132,13 @@
           "pointType": "rock",
           "castBearing": 270,
           "windShelterRanges": [[60, 125]],
+          "windShelterFactor": 0.85,
           "waveShelterFactor": 1.00,
+          "waveExposedRanges": [[160, 360], [0, 30]],
           "fishBonus": { "bouzu_escape": -6, "blackfin_seabass": 10, "bigfin_squid": 9, "blue_runner": 8, "mebaru": 6 },
+          "access": { "parking": "灯台周辺有料P等を利用", "toilet": "灯台付近公衆トイレ（磯場にはなし）", "toiletWarning": true },
           "regulationStatus": "open",
-          "regulationNote": "外洋地磯。潮通し抜群だが西風・うねり直撃。スパイク＆ライフジャケット必須、荒天即撤退"
+          "regulationNote": "外洋地磯。潮通し抜群だが西風・うねり直撃。スパイク＆ライフジャケット必須、大潮満潮＆荒天即撤退"
         },
         {
           "id": "heisaura_surf",
@@ -126,10 +151,13 @@
           "pointType": "surf",
           "castBearing": 180,
           "windShelterRanges": [[310, 360], [0, 55]],
+          "windShelterFactor": 0.92,
           "waveShelterFactor": 1.00,
+          "waveExposedRanges": [[100, 260]],
           "fishBonus": { "bouzu_escape": -6, "hirame": 10, "magochi": 8, "blue_runner": 7, "seabass": 5 },
+          "access": { "parking": "海岸入口駐車スペースあり", "toilet": "周辺トイレ少なめ（事前確認推奨）", "toiletWarning": true },
           "regulationStatus": "open",
-          "regulationNote": "太平洋外洋の広大サーフ。北風時は最強の追い風＆波落ちで好条件。南うねり・離岸流・サーファー優先に注意"
+          "regulationNote": "太平洋外洋の広大サーフ。北風時は追い風で釣りやすいが南うねり・離岸流・サーファー優先に注意"
         }
       ],
       "excludedNotices": [
@@ -139,9 +167,20 @@
       ]
     },
     "oarai": {
-      "title": "大洗・ひたちなか周辺 ピンポイント比較（7箇所）",
+      "title": "大洗・ひたちなか周辺 ピンポイント比較",
       "region": "茨城太平洋",
       "areaId": "ibaraki_oarai",
+      "upstreamRain": {
+        "name": "水戸・那珂川中流",
+        "lat": 36.3800,
+        "lon": 140.4500
+      },
+      "baitShop": {
+        "name": "安藤釣具店（24h自販機あり）",
+        "hours": "24時間エサ・仕掛け自販機稼働",
+        "lat": 36.3177,
+        "lon": 140.5734
+      },
       "tidePort": {
         "name": "大洗港（概算4分潮）",
         "m2Amp": 39,
@@ -166,8 +205,11 @@
           "pointType": "surf",
           "castBearing": 135,
           "windShelterRanges": [[260, 345]],
+          "windShelterFactor": 0.90,
           "waveShelterFactor": 0.88,
+          "waveExposedRanges": [[55, 200]],
           "fishBonus": { "bouzu_escape": 6, "hirame": 8, "magochi": 8, "aji": 5, "seabass": 5 },
+          "access": { "parking": "サンビーチ大規模Pあり（オフシーズン無料）", "toilet": "ビーチ管理棟トイレあり", "toiletWarning": false },
           "regulationStatus": "open",
           "regulationNote": "大洗港南隣の開放サーフ（夏季遊泳期間外）。西〜北西風で追い風＆波落ち。駐車場・トイレ充実、サーファー優先"
         },
@@ -182,10 +224,13 @@
           "pointType": "surf",
           "castBearing": 90,
           "windShelterRanges": [[240, 315]],
+          "windShelterFactor": 0.92,
           "waveShelterFactor": 1.00,
+          "waveExposedRanges": [[20, 175]],
           "fishBonus": { "bouzu_escape": -4, "hirame": 10, "magochi": 9, "blue_runner": 8, "seabass": 5 },
+          "access": { "parking": "ヘッドランド周辺駐車スペースあり", "toilet": "周辺トイレ少なめ（事前に済ませる）", "toiletWarning": true },
           "regulationStatus": "open",
-          "regulationNote": "鹿島灘屈指のヒラメ・青物サーフ。西風で好条件だが東うねり直撃。離岸流注意・ヒラメ30cm未満はリリース義務"
+          "regulationNote": "鹿島灘屈指のヒラメ・青物サーフ。西風で追い風だが東うねり直撃。離岸流注意・ヒラメ30cm未満はリリース義務"
         },
         {
           "id": "oarai_aquaworld_iso",
@@ -198,8 +243,11 @@
           "pointType": "rock",
           "castBearing": 90,
           "windShelterRanges": [[220, 300]],
+          "windShelterFactor": 0.85,
           "waveShelterFactor": 1.00,
+          "waveExposedRanges": [[15, 175]],
           "fishBonus": { "bouzu_escape": -6, "mebaru": 9, "black_bream": 8, "blue_runner": 7, "hirame": 6 },
+          "access": { "parking": "大洗海岸公園P等を利用", "toilet": "公園側トイレあり（磯場にはなし）", "toiletWarning": true },
           "regulationStatus": "open_with_rules",
           "regulationNote": "大洗海岸の磯場（※神磯の鳥居周辺は神域のため立入・釣り禁止）。波荒いためスパイク＆ライフジャケット必須"
         },
@@ -212,12 +260,16 @@
           "marineLat": 36.338,
           "marineLon": 140.615,
           "pointType": "bay",
+          "estuary": true,
           "castBearing": 45,
           "windShelterRanges": [[170, 280]],
+          "windShelterFactor": 0.70,
           "waveShelterFactor": 0.35,
+          "waveExposedRanges": [[40, 110]],
           "fishBonus": { "bouzu_escape": 8, "seabass": 10, "black_bream": 8, "magochi": 6, "mebaru": 5 },
+          "access": { "parking": "海門橋周辺・護岸指定スペース（駐禁注意）", "toilet": "近隣コンビニ・公園トイレ利用", "toiletWarning": true },
           "regulationStatus": "open",
-          "regulationNote": "外洋大シケ時の最強避難先（河口内は波が立ちにくい）。全国屈指のシーバス・クロダイ・ハゼ汽水ポイント"
+          "regulationNote": "外洋大シケ時の最強避難先（河口内は波が立ちにくい）。全国屈指のシーバス・クロダイ・ハゼ汽水ポイント（※上流大雨後の増水・激濁り注意）"
         },
         {
           "id": "naka_river_mouth_north",
@@ -228,10 +280,14 @@
           "marineLat": 36.340,
           "marineLon": 140.618,
           "pointType": "bay",
+          "estuary": true,
           "castBearing": 135,
           "windShelterRanges": [[270, 360], [0, 25]],
+          "windShelterFactor": 0.72,
           "waveShelterFactor": 0.45,
+          "waveExposedRanges": [[85, 165]],
           "fishBonus": { "bouzu_escape": 7, "seabass": 9, "black_bream": 7, "magochi": 6, "aji": 5 },
+          "access": { "parking": "周辺有料P・おさかな市場P利用（漁港作業域駐禁）", "toilet": "おさかな市場周辺トイレあり", "toiletWarning": false },
           "regulationStatus": "open_with_rules",
           "regulationNote": "北〜北西風の風裏＆外洋うねり回避先。漁船航路・立入禁止柵に注意（那珂湊港内の作業岸壁は避ける）"
         },
@@ -246,10 +302,13 @@
           "pointType": "pier",
           "castBearing": 135,
           "windShelterRanges": [[270, 360], [0, 35]],
+          "windShelterFactor": 0.72,
           "waveShelterFactor": 0.62,
+          "waveExposedRanges": [[75, 190]],
           "fishBonus": { "bouzu_escape": 10, "aji": 9, "mebaru": 8, "black_bream": 7, "blue_runner": 5 },
+          "access": { "parking": "港内開放エリア駐車可（漁業作業優先）", "toilet": "⚠ 港内トイレなし（事前に済ませる）", "toiletWarning": true },
           "regulationStatus": "open_with_rules",
-          "regulationNote": "大洗から北へ車10分。2026年開放確認（夏季海水浴場側のみ規制）。北〜西風の風裏でアジ・根魚・カレイ・五目好適"
+          "regulationNote": "大洗から北へ車10分。2026年開放確認（夏季海水浴場側のみ規制）。北〜西風の風裏でアジ・根魚・カレイ・五目好適（※港内トイレなし）"
         },
         {
           "id": "ajigaura_surf",
@@ -262,8 +321,11 @@
           "pointType": "surf",
           "castBearing": 90,
           "windShelterRanges": [[240, 325]],
+          "windShelterFactor": 0.90,
           "waveShelterFactor": 0.82,
+          "waveExposedRanges": [[30, 165]],
           "fishBonus": { "bouzu_escape": 4, "hirame": 9, "magochi": 8, "blue_runner": 6, "seabass": 5 },
+          "access": { "parking": "海岸沿いPあり（オフシーズン無料箇所あり）", "toilet": "海岸公衆トイレあり", "toiletWarning": false },
           "regulationStatus": "open",
           "regulationNote": "ひたちなか側の湾状サーフ（南隣の磯崎漁港は全域釣り禁止のため砂浜側のみ）。西〜北西風で穏やか"
         }
