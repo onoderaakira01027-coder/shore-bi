@@ -46,6 +46,22 @@
           <label for="fishSelect">狙い</label>
           <select id="fishSelect" class="field-select"></select>
         </div>
+        <div class="select-wrap select-wrap-time">
+          <label for="timeWindowSelect">時間帯</label>
+          <select id="timeWindowSelect" class="field-select">
+            <option value="all">終日（0〜23時）</option>
+            <option value="morning">朝〜午前（5〜11時）</option>
+            <option value="daytime">日中（9〜16時）</option>
+            <option value="afternoon">午後〜夕（13〜19時）</option>
+            <option value="night">夜釣り（18〜23時）</option>
+            <option value="custom">時間指定…</option>
+          </select>
+        </div>
+        <div id="customTimeWrap" class="custom-time-wrap" hidden>
+          <select id="customStartHour" class="field-select field-select-sm" aria-label="開始時刻"></select>
+          <span class="custom-time-sep">〜</span>
+          <select id="customEndHour" class="field-select field-select-sm" aria-label="終了時刻"></select>
+        </div>
       </div>
     </div>
 

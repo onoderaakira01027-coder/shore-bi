@@ -1237,3 +1237,168 @@ button, select {
   color: var(--text);
 }
 
+/* Time Window Controls */
+.select-wrap-time {
+  min-width: 175px;
+  max-width: 240px;
+}
+
+.custom-time-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.custom-time-wrap[hidden] {
+  display: none;
+}
+
+.field-select-sm {
+  width: auto;
+  padding: 6px 8px;
+  font-size: 13px;
+}
+
+.custom-time-sep {
+  font-size: 13px;
+  color: var(--text-muted);
+  font-weight: 700;
+}
+
+/* Per-Spot 24h Mini Bar Chart inside Spot Cards */
+.spot-hourly-box {
+  background: var(--bg);
+  border-radius: 10px;
+  padding: 10px 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.spot-hourly-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  flex-wrap: wrap;
+}
+
+.spot-hourly-bars {
+  display: grid;
+  grid-template-columns: repeat(24, 1fr);
+  gap: 2px;
+  align-items: end;
+  height: 46px;
+  padding-top: 2px;
+}
+
+.sh-bar-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+  cursor: pointer;
+  position: relative;
+}
+
+.sh-bar-fill {
+  width: 100%;
+  border-radius: 3px 3px 1px 1px;
+  min-height: 4px;
+  transition: opacity 0.12s ease, transform 0.12s ease;
+}
+
+.sh-bar-btn:hover .sh-bar-fill {
+  transform: scaleY(1.06);
+  filter: brightness(1.08);
+}
+
+.sh-bar-btn.out-window .sh-bar-fill {
+  opacity: 0.22;
+}
+
+.sh-bar-btn.is-selected-hr .sh-bar-fill {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+}
+
+.spot-hourly-ticks {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+/* Spot x Hour Heatmap Table */
+.hourly-matrix-wrap {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.hourly-matrix {
+  width: 100%;
+  border-collapse: collapse;
+  min-width: 680px;
+  font-size: 12.5px;
+}
+
+.hourly-matrix th,
+.hourly-matrix td {
+  padding: 5px 3px;
+  border-bottom: 1px solid var(--border);
+  text-align: center;
+}
+
+.hourly-matrix th:first-child,
+.hourly-matrix td:first-child {
+  text-align: left;
+  padding-left: 8px;
+  padding-right: 8px;
+  position: sticky;
+  left: 0;
+  background: var(--surface);
+  z-index: 2;
+  min-width: 112px;
+}
+
+.hm-hr-col-in {
+  background: var(--primary-soft);
+}
+
+.hm-hr-btn {
+  width: 100%;
+  min-width: 36px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 6px 2px;
+  font-size: 12.5px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: transform 0.1s ease, border-color 0.12s ease;
+}
+
+.hm-hr-btn:hover {
+  transform: scale(1.04);
+  border-color: var(--text);
+}
+
+.hm-hr-btn.is-sel {
+  border-color: var(--text);
+  box-shadow: 0 0 0 1px var(--text);
+}
+
+.hm-hr-btn.out-win {
+  opacity: 0.35;
+}
+
+.hm-tone-prime { background: var(--success-soft); color: var(--success); }
+.hm-tone-go    { background: var(--primary-soft); color: var(--primary); }
+.hm-tone-warn  { background: var(--warning-soft); color: var(--warning); }
+.hm-tone-low   { background: var(--surface-muted); color: var(--text-muted); }
+.hm-tone-ng    { background: var(--danger-soft); color: var(--danger); }
+
+
