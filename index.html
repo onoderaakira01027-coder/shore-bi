@@ -2,10 +2,17 @@
 <html lang="ja">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>SHORE BI — 関東ショア釣行コパイロット</title>
-  <meta name="description" content="大洗・館山エリアのピンポイント14日間ライブ比較（風裏・波裏・潮汐・ボウズ逃れ）＆現地3点チェック・Antigravity AI作戦連携ボード" />
+  <meta name="description" content="大洗・館山エリアのピンポイント14日間ライブ比較（風裏・波裏・潮汐・ボウズ逃れ）＆現地3点チェック・Antigravity AI作戦連携アプリ" />
   <meta name="theme-color" content="#0a6c86" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="SHORE BI" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@600;700;800&family=JetBrains+Mono:wght@600;700;800&family=Noto+Sans+JP:wght@400;500;700;800&display=swap" rel="stylesheet" />
@@ -24,9 +31,10 @@
         </div>
         <div class="topbar-actions">
           <span id="liveStatus" class="status-chip">
-            <span class="status-dot"></span>
+            <span id="liveStatusDot" class="status-dot"></span>
             <span id="liveStatusText">予報読込中...</span>
           </span>
+          <button id="btnInstallApp" type="button" class="icon-btn icon-btn-accent" hidden title="ホーム画面・デスクトップにアプリとしてインストール">📲 アプリ化</button>
           <button id="btnRefresh" type="button" class="icon-btn" title="Open-Meteoから最新予報を再取得">↻ 最新取得</button>
           <button id="btnTheme" type="button" class="icon-btn" title="ライト／ダーク切替">🌙 暗転</button>
         </div>
@@ -89,6 +97,17 @@
         <span class="brand-sub">※ クリップボードにも自動コピー済みです</span>
         <button id="btnCopyAgain" type="button" class="btn btn-primary btn-sm">📋 もう一度コピー</button>
       </div>
+    </div>
+  </div>
+
+  <div id="installModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="installModalTitle">
+    <div class="modal-sheet">
+      <div class="topbar-row">
+        <h2 id="installModalTitle" class="section-title">📲 アプリとしてインストールする手順</h2>
+        <button id="btnCloseInstallModal" type="button" class="icon-btn">✕ 閉じる</button>
+      </div>
+      <p class="section-desc">ホーム画面やデスクトップに追加すると、アドレスバーなしの専用アプリとして起動でき、電波が弱い釣り場でもオフラインで開けます。</p>
+      <div id="installGuideBody" class="install-steps"></div>
     </div>
   </div>
 

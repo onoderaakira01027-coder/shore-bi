@@ -472,21 +472,31 @@ const CACHE_TTL_MS = 20 * 60 * 1000;
 
 export async function fetchGroupForecast(groupKey, groupConfig, { forceRefresh = false } = {}) {
   const cacheKey = `shore_bi_v51_${groupKey}`;
-  if (!forceRefresh) {
-    try {
-      const raw = localStorage.getItem(cacheKey);
-      if (raw) {
-        const cached = JSON.parse(raw);
-        if (Date.now() - cached.savedAt < CACHE_TTL_MS && cached.spotCount === groupConfig.spots.length) {
-          return { ...cached.payload, fromCache: true };
+  let staleCached = null;
+  try {
+    const raw = localStorage.getItem(cacheKey);
+    if (raw) {
+      const cached = JSON.parse(raw);
+      if (cached && cached.spotCount === groupConfig.spots.length && cached.payload) {
+        staleCached = cached.payload;
+        if (!forceRefresh && Date.now() - cached.savedAt < CACHE_TTL_MS) {
+          return { ...cached.payload, fromCache: true, offlineFallback: false };
         }
       }
-    } catch {
-      // ignore storage errors
     }
+  } catch {
+    // ignore storage errors
   }
 
-  const allHours = await Promise.all(groupConfig.spots.map((sp) => fetchSpotHours(sp, groupConfig.tidePort)));
+  let allHours;
+  try {
+    allHours = await Promise.all(groupConfig.spots.map((sp) => fetchSpotHours(sp, groupConfig.tidePort)));
+  } catch (err) {
+    if (staleCached) {
+      return { ...staleCached, fromCache: true, offlineFallback: true };
+    }
+    throw err;
+  }
   const dateSet = new Set();
   allHours[0].forEach((h) => dateSet.add(h.dateKey));
   const dates = Array.from(dateSet).slice(0, 14);

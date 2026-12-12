@@ -118,6 +118,7 @@ button, select {
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   box-shadow: var(--shadow-sm);
+  padding-top: env(safe-area-inset-top, 0px);
 }
 
 .topbar-inner {
@@ -1199,8 +1200,40 @@ button, select {
 .disclaimer {
   margin-top: 28px;
   padding-top: 16px;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
   border-top: 1px solid var(--border);
   font-size: 12px;
   color: var(--text-muted);
   line-height: 1.6;
 }
+
+.icon-btn-accent {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.icon-btn-accent:hover {
+  background: var(--surface-tint);
+}
+
+.install-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.install-step {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+
+.install-step strong {
+  color: var(--text);
+}
+

@@ -1084,7 +1084,14 @@ async function loadForecast({ forceRefresh = false } = {}) {
       if (!app.checkSpotId) app.checkSpotId = win.spot.id;
     }
 
-    $('liveStatusText').textContent = `予報 ${app.forecast.fetchedAtJst}更新${app.forecast.fromCache ? ' (キャッシュ)' : ''}`;
+    const dot = $('liveStatusDot');
+    if (app.forecast.offlineFallback) {
+      $('liveStatusText').textContent = `オフライン表示 (${app.forecast.fetchedAtJst}取得分)`;
+      if (dot) dot.style.background = 'var(--warning)';
+    } else {
+      $('liveStatusText').textContent = `予報 ${app.forecast.fetchedAtJst}更新${app.forecast.fromCache ? ' (キャッシュ)' : ''}`;
+      if (dot) dot.style.background = 'var(--success)';
+    }
     $('loadingState').hidden = true;
     renderAll();
     switchTab(app.tab);
@@ -1093,6 +1100,80 @@ async function loadForecast({ forceRefresh = false } = {}) {
     $('loadingText').textContent = `予報取得エラー: ${err.message}（再読み込みをお試しください）`;
     $('liveStatusText').textContent = '取得失敗';
   }
+}
+
+function initPwa() {
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {
+        // ignore SW registration failure in unsupported contexts
+      });
+    });
+  }
+
+  const installBtn = $('btnInstallApp');
+  const installModal = $('installModal');
+  const installGuideBody = $('installGuideBody');
+  const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+  if (isStandalone || !installBtn) return;
+
+  let deferredPrompt = null;
+  const ua = navigator.userAgent || '';
+  const isIos = /iPhone|iPad|iPod/i.test(ua);
+  const isAndroid = /Android/i.test(ua);
+
+  const showGuideModal = () => {
+    if (isIos) {
+      installGuideBody.innerHTML = `
+        <div class="install-step"><strong>iPhone / iPad（Safari）</strong><br>1. 画面下の <strong>共有ボタン（□に上矢印）</strong> をタップ<br>2. 下へスクロールして <strong>「ホーム画面に追加」</strong> → <strong>「追加」</strong> をタップ</div>
+        <div class="install-step">※ Chrome等の別ブラウザで開いている場合は、一度 <strong>Safari</strong> でこのURLを開き直すと「ホーム画面に追加」が使えます。</div>
+      `;
+    } else if (isAndroid) {
+      installGuideBody.innerHTML = `
+        <div class="install-step"><strong>Android（Chrome）</strong><br>1. 画面右上の <strong>︙（メニュー）</strong> をタップ<br>2. <strong>「アプリをインストール」</strong>（または「ホーム画面に追加」）をタップ</div>
+      `;
+    } else {
+      installGuideBody.innerHTML = `
+        <div class="install-step"><strong>PC（Chrome / Edge）</strong><br>アドレスバー右端の <strong>インストールアイコン（画面に↓マーク）</strong>、または右上メニューから <strong>「SHORE BI をインストール」</strong> をクリックしてください。</div>
+        <div class="install-step"><strong>スマホで入れたい場合</strong><br>スマホの Safari（iPhone）または Chrome（Android）でこのURLを開き、共有／メニューから「ホーム画面に追加」または「アプリをインストール」を選んでください。</div>
+      `;
+    }
+    installModal.classList.add('open');
+  };
+
+  // Show button immediately on iOS/desktop so users always have a clear install path
+  installBtn.hidden = false;
+
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferredPrompt = e;
+    installBtn.hidden = false;
+    installBtn.textContent = '📲 アプリをインストール';
+  });
+
+  window.addEventListener('appinstalled', () => {
+    deferredPrompt = null;
+    installBtn.hidden = true;
+    showToast('SHORE BI をアプリとしてインストールしました！');
+  });
+
+  installBtn.onclick = async () => {
+    if (deferredPrompt) {
+      deferredPrompt.prompt();
+      const choice = await deferredPrompt.userChoice;
+      deferredPrompt = null;
+      if (choice && choice.outcome === 'accepted') {
+        installBtn.hidden = true;
+      }
+    } else {
+      showGuideModal();
+    }
+  };
+
+  $('btnCloseInstallModal').onclick = () => installModal.classList.remove('open');
+  installModal.onclick = (e) => {
+    if (e.target === installModal) installModal.classList.remove('open');
+  };
 }
 
 function initTheme() {
@@ -1112,6 +1193,7 @@ function initTheme() {
 
 async function init() {
   initTheme();
+  initPwa();
 
   // Wire tabs & modal
   document.querySelectorAll('.tab-btn').forEach((btn) => {
