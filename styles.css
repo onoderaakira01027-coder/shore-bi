@@ -203,22 +203,34 @@ button, select, input {
 }
 
 .area-pills {
-  display: inline-flex;
+  display: flex;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  flex-wrap: nowrap;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
   background: var(--surface-muted);
   padding: 3px;
   border-radius: 10px;
-  gap: 2px;
+  gap: 3px;
+}
+
+.area-pills::-webkit-scrollbar {
+  display: none;
 }
 
 .area-pill {
   border: none;
   background: transparent;
-  padding: 8px 14px;
+  padding: 7px 12px;
   min-height: 40px;
   border-radius: 8px;
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 700;
   color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: background 0.15s ease, color 0.15s ease;
 }

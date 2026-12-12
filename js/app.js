@@ -650,9 +650,15 @@ function switchTab(tabName) {
 function renderControls() {
   const groups = app.spotsMaster.groups;
   $('areaPills').innerHTML = Object.entries(groups).map(([key, g]) => {
-    const label = key === 'oarai' ? '大洗・ひたちなか' : key === 'tateyama' ? '館山' : g.title.split(' ')[0];
-    return `<button type="button" class="area-pill ${key === app.groupKey ? 'active' : ''}" data-group="${esc(key)}">${esc(label)}</button>`;
+    const label = g.shortLabel || g.title.split(' ')[0];
+    const tip = g.driveFromKuki ? `${g.title}（久喜から${g.driveFromKuki}）` : g.title;
+    return `<button type="button" class="area-pill ${key === app.groupKey ? 'active' : ''}" role="tab" aria-selected="${key === app.groupKey ? 'true' : 'false'}" data-group="${esc(key)}" title="${esc(tip)}">${esc(label)}</button>`;
   }).join('');
+
+  const activePill = $('areaPills').querySelector('.area-pill.active');
+  if (activePill && typeof activePill.scrollIntoView === 'function') {
+    activePill.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+  }
 
   $('areaPills').querySelectorAll('button[data-group]').forEach((btn) => {
     btn.onclick = () => {

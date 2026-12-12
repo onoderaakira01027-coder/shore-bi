@@ -24,13 +24,17 @@ export const FISH_MASTERS = [
 export const FISH_MAP = Object.fromEntries(FISH_MASTERS.map((f) => [f.id, f]));
 
 const AREA_PRESENCE = {
-  south_boso:    { bouzu_escape: 1.0, hirame: 0.9, magochi: 0.8, blue_runner: 1.0, seabass: 0.8, blackfin_seabass: 1.0, aji: 1.0, mebaru: 1.0, black_bream: 1.0, bigfin_squid: 1.0, hairtail: 0.6 },
-  ibaraki_oarai: { bouzu_escape: 1.0, hirame: 1.0, magochi: 1.0, blue_runner: 0.9, seabass: 1.0, blackfin_seabass: 0.1, aji: 1.0, mebaru: 1.0, black_bream: 0.9, bigfin_squid: 0.2, hairtail: 0.3 },
-  tokyo_bay_in:  { bouzu_escape: 1.0, hirame: 0.2, magochi: 0.9, blue_runner: 0.6, seabass: 1.0, blackfin_seabass: 0.0, aji: 1.0, mebaru: 0.9, black_bream: 1.0, bigfin_squid: 0.0, hairtail: 0.8 },
-  yokosuka:      { bouzu_escape: 1.0, hirame: 0.4, magochi: 0.7, blue_runner: 0.9, seabass: 0.9, blackfin_seabass: 0.2, aji: 1.0, mebaru: 1.0, black_bream: 1.0, bigfin_squid: 0.7, hairtail: 0.9 },
-  miura:         { bouzu_escape: 1.0, hirame: 0.5, magochi: 0.6, blue_runner: 0.9, seabass: 0.8, blackfin_seabass: 0.9, aji: 0.9, mebaru: 1.0, black_bream: 1.0, bigfin_squid: 1.0, hairtail: 0.5 },
-  shonan_seisho: { bouzu_escape: 1.0, hirame: 1.0, magochi: 1.0, blue_runner: 1.0, seabass: 0.9, blackfin_seabass: 0.5, aji: 0.8, mebaru: 0.7, black_bream: 0.7, bigfin_squid: 0.7, hairtail: 0.7 },
-  default:       { bouzu_escape: 1.0, hirame: 0.8, magochi: 0.8, blue_runner: 0.9, seabass: 0.9, blackfin_seabass: 0.5, aji: 0.9, mebaru: 0.9, black_bream: 0.9, bigfin_squid: 0.7, hairtail: 0.7 },
+  south_boso:     { bouzu_escape: 1.0, hirame: 0.9, magochi: 0.8, blue_runner: 1.0, seabass: 0.8, blackfin_seabass: 1.0, aji: 1.0, mebaru: 1.0, black_bream: 1.0, bigfin_squid: 1.0, hairtail: 0.6 },
+  sotobo:         { bouzu_escape: 1.0, hirame: 0.9, magochi: 0.7, blue_runner: 1.0, seabass: 0.8, blackfin_seabass: 1.0, aji: 1.0, mebaru: 1.0, black_bream: 1.0, bigfin_squid: 1.0, hairtail: 0.5 },
+  uchibo:         { bouzu_escape: 1.0, hirame: 0.5, magochi: 0.85, blue_runner: 0.85, seabass: 0.9, blackfin_seabass: 0.2, aji: 1.0, mebaru: 1.0, black_bream: 1.0, bigfin_squid: 0.85, hairtail: 0.8 },
+  ibaraki_oarai:  { bouzu_escape: 1.0, hirame: 1.0, magochi: 1.0, blue_runner: 0.9, seabass: 1.0, blackfin_seabass: 0.1, aji: 1.0, mebaru: 1.0, black_bream: 0.9, bigfin_squid: 0.2, hairtail: 0.3 },
+  ibaraki_hitachi:{ bouzu_escape: 1.0, hirame: 1.0, magochi: 0.9, blue_runner: 0.85, seabass: 0.9, blackfin_seabass: 0.05, aji: 1.0, mebaru: 1.0, black_bream: 0.85, bigfin_squid: 0.1, hairtail: 0.2 },
+  kashima_choshi: { bouzu_escape: 1.0, hirame: 1.0, magochi: 1.0, blue_runner: 0.9, seabass: 1.0, blackfin_seabass: 0.1, aji: 1.0, mebaru: 1.0, black_bream: 0.8, bigfin_squid: 0.2, hairtail: 0.3 },
+  tokyo_bay_in:   { bouzu_escape: 1.0, hirame: 0.2, magochi: 0.9, blue_runner: 0.6, seabass: 1.0, blackfin_seabass: 0.0, aji: 1.0, mebaru: 0.9, black_bream: 1.0, bigfin_squid: 0.0, hairtail: 0.8 },
+  yokosuka:       { bouzu_escape: 1.0, hirame: 0.4, magochi: 0.7, blue_runner: 0.9, seabass: 0.9, blackfin_seabass: 0.2, aji: 1.0, mebaru: 1.0, black_bream: 1.0, bigfin_squid: 0.7, hairtail: 0.9 },
+  miura:          { bouzu_escape: 1.0, hirame: 0.5, magochi: 0.6, blue_runner: 0.9, seabass: 0.8, blackfin_seabass: 0.9, aji: 0.9, mebaru: 1.0, black_bream: 1.0, bigfin_squid: 1.0, hairtail: 0.5 },
+  shonan_seisho:  { bouzu_escape: 1.0, hirame: 1.0, magochi: 1.0, blue_runner: 1.0, seabass: 0.9, blackfin_seabass: 0.5, aji: 0.8, mebaru: 0.7, black_bream: 0.7, bigfin_squid: 0.7, hairtail: 0.7 },
+  default:        { bouzu_escape: 1.0, hirame: 0.8, magochi: 0.8, blue_runner: 0.9, seabass: 0.9, blackfin_seabass: 0.5, aji: 0.9, mebaru: 0.9, black_bream: 0.9, bigfin_squid: 0.7, hairtail: 0.7 },
 };
 
 const WAVE_PEN_MULT = { surf: 1.0, rock: 1.25, pier: 0.9, bay: 0.55 };
