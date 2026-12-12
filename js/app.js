@@ -1,4 +1,4 @@
-import { FISH_MASTERS, FISH_MAP, fetchGroupForecast } from './scoring.js';
+import { FISH_MASTERS, FISH_MAP, fetchGroupForecast, buildTacticalAdvice } from './scoring.js';
 
 const SPOT_COLORS = ['#0a6c86', '#d97706', '#0d7a5f', '#2563eb', '#e11d48', '#475569', '#059669', '#0284c7'];
 const WD = ['日', '月', '火', '水', '木', '金', '土'];
@@ -822,6 +822,42 @@ function renderRankingTab() {
         </div>
       </div>
 
+      ${(() => {
+        const adv = buildTacticalAdvice({
+          spot: top.spot,
+          dayObj: top.spot.days[app.dayIdx],
+          sum: topSum,
+          fishId: app.fish,
+          timeWindow: win,
+        });
+        return `
+          <div class="advice-panel">
+            <div class="advice-panel-head">
+              <div class="advice-panel-title">🎯 今日のリアル現場攻略アドバイス（${esc(top.spot.shortName)} ／ 季節・水温・時間帯連動）</div>
+              <span style="font-size:11.5px; color:var(--text-muted);">さらに詳しい相談は「💬 この条件でAIに相談」から</span>
+            </div>
+            <div class="advice-grid">
+              <div class="advice-item">
+                <div class="advice-item-label">🐟 今の時期・水温のリアル感</div>
+                <div>${esc(adv.reality)}</div>
+              </div>
+              <div class="advice-item">
+                <div class="advice-item-label">🚶 狙い目の時間 ＆ 立ち回り（探り歩き）</div>
+                <div>${esc(adv.movement)}</div>
+              </div>
+              <div class="advice-item">
+                <div class="advice-item-label">🎣 おすすめ仕掛け ＆ エサのコツ</div>
+                <div>${esc(adv.rig)}</div>
+              </div>
+              <div class="advice-item">
+                <div class="advice-item-label">💨 当日の風・波への合わせ方</div>
+                <div>${esc(adv.adjust)}</div>
+              </div>
+            </div>
+          </div>
+        `;
+      })()}
+
       <div class="rank-list" style="margin-top:16px;">
         ${ranked.map((item, rankIdx) => {
           const s = item.sum;
@@ -1325,6 +1361,31 @@ function renderOnsiteTab() {
       </div>
 
       <div style="margin-top:16px;">${verdictHtml}</div>
+
+      ${(() => {
+        const adv = buildTacticalAdvice({
+          spot: sp,
+          dayObj: sp.days[app.dayIdx],
+          sum,
+          fishId: app.fish,
+          timeWindow: getActiveWindow(),
+        });
+        return `
+          <div class="advice-panel">
+            <div class="advice-panel-title">🎯 ${esc(sp.shortName)} の立ち回り ＆ 仕掛けガイド</div>
+            <div class="advice-grid">
+              <div class="advice-item">
+                <div class="advice-item-label">🚶 立ち回り・時間帯</div>
+                <div>${esc(adv.movement)}</div>
+              </div>
+              <div class="advice-item">
+                <div class="advice-item-label">🎣 仕掛け・エサ ＆ 風波対応</div>
+                <div>${esc(adv.rig)} ${esc(adv.adjust)}</div>
+              </div>
+            </div>
+          </div>
+        `;
+      })()}
 
       <div style="margin-top:16px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
         <span style="font-size:12.5px; color:var(--text-muted);">規制メモ：${esc(sp.regulationNote)}</span>

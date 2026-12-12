@@ -6,7 +6,7 @@
  */
 
 export const FISH_MASTERS = [
-  { id: 'bouzu_escape', name: '★ ボウズ逃れ（五目エサ）', short: '五目エサ', isMetaMode: true, w: { tide: 0.55, mazume: 0.9, pressure: 0.4, wave: 1.3, turb: 0.75, temp: 0.6, wind: 1.4, moon: 0.1 }, dayB: 10, mazB: 14, nightB: 2, prefT: ['pier', 'bay'], temp: [10, 28], seas: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], gear: '①足元胴突き(ハリス1.5〜2号＋オモリ3〜5号＋青イソメ/サバ切身) ②ちょい投げ(オモリ5〜8号＋キス針7号) ③サビキ4〜5号＋チューブアミ姫' },
+  { id: 'bouzu_escape', name: '★ ボウズ逃れ（五目エサ）', short: '五目エサ', isMetaMode: true, w: { tide: 0.55, mazume: 1.0, pressure: 0.4, wave: 1.3, turb: 0.75, temp: 0.9, wind: 1.4, moon: 0.1 }, dayB: 10, mazB: 14, nightB: 2, prefT: ['pier', 'bay'], temp: [15, 25], seas: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], gear: '①足元胴突き(ハリス1.5〜2号＋オモリ3〜5号＋青イソメ/サバ切身) ②ちょい投げ(オモリ5〜8号＋キス針7号) ③サビキ4〜5号＋チューブアミ姫' },
   { id: 'aji', name: 'アジ', short: 'アジ', w: { tide: 1.1, mazume: 1.6, pressure: 0.7, wave: 0.6, turb: 1.0, temp: 0.9, wind: 1.3, moon: 0.5 }, dayB: -6, mazB: 16, nightB: 12, prefT: ['pier', 'bay'], temp: [14, 25], seas: [4, 5, 6, 7, 8, 9, 10, 11, 12], gear: 'サビキ釣り（4〜6号・アミ姫） or アジング1gジグ単' },
   { id: 'mebaru', name: 'メバル・カサゴ（根魚）', short: '根魚', w: { tide: 1.0, mazume: 1.0, pressure: 0.7, wave: 0.9, turb: 1.1, temp: 0.9, wind: 1.4, moon: 0.7 }, dayB: -14, mazB: 10, nightB: 18, prefT: ['rock', 'pier', 'bay'], temp: [9, 19], seas: [11, 12, 1, 2, 3, 4, 5], gear: '胴突きブラクリ（青イソメ） or 1〜2gジグヘッドワーム' },
   { id: 'hirame', name: 'ヒラメ', short: 'ヒラメ', w: { tide: 1.0, mazume: 1.3, pressure: 0.9, wave: 1.0, turb: 1.3, temp: 1.1, wind: 1.0, moon: 0.3 }, dayB: 2, mazB: 14, nightB: -26, prefT: ['surf', 'pier'], temp: [13, 22], seas: [10, 11, 12, 1, 2, 3, 4, 5], gear: 'ミノー120mm / 20〜30gシンペン・ジグヘッドワーム' },
@@ -252,9 +252,19 @@ function scoreFishAtHour(env, spot, areaId, fish) {
   gA += (tideFlow + tideRange) * fish.w.tide;
 
   let tod = 0;
-  if (env.isM || env.isE) tod = fish.mazB;
-  else if (env.isDay) tod = fish.dayB;
-  else tod = fish.nightB;
+  const isWinter = [12, 1, 2, 3].includes(env.month);
+  if (fish.id === 'bouzu_escape' && isWinter) {
+    // 冬季の五目エサは真昼間が渋く、夕マヅメ〜日没直後(15〜20時)と朝マヅメが圧倒的に有利
+    if (env.isE) tod = 18;
+    else if (env.isM) tod = 15;
+    else if (env.hour >= 17 && env.hour <= 20) tod = 10;
+    else if (env.isDay) tod = 2;
+    else tod = 0;
+  } else {
+    if (env.isM || env.isE) tod = fish.mazB;
+    else if (env.isDay) tod = fish.dayB;
+    else tod = fish.nightB;
+  }
   gA += tod * (env.isM || env.isE ? fish.w.mazume : 1.0);
 
   let pres = 0;
@@ -292,7 +302,8 @@ function scoreFishAtHour(env, spot, areaId, fish) {
     if (env.seaTemp >= tmin && env.seaTemp <= tmax) tPt = 5;
     else {
       const diff = env.seaTemp < tmin ? tmin - env.seaTemp : env.seaTemp - tmax;
-      tPt = -Math.min(18, diff * 4.5);
+      const slope = fish.id === 'bouzu_escape' ? 3.2 : 4.5;
+      tPt = -Math.min(18, diff * slope);
     }
     if (env.seaTempChange24h !== null && env.seaTempChange24h <= -1.5) tPt -= 6;
     gB += tPt * fish.w.temp;
@@ -331,11 +342,17 @@ function scoreFishAtHour(env, spot, areaId, fish) {
   const spotBonus = Math.round(((spot.fishBonus && spot.fishBonus[fish.id]) || 0) * (fish.id === 'bouzu_escape' ? 0.7 : 0.6));
   const baitBonus = env.onshoreBait && ['blue_runner', 'seabass', 'hirame', 'aji', 'bouzu_escape'].includes(fish.id) ? 4 : 0;
 
+  // 冬期(12〜3月)の五目エサは夏秋よりベース活性が落ちる現実を反映
+  let winterBaseOffset = 0;
+  if (fish.id === 'bouzu_escape' && isWinter) {
+    winterBaseOffset = areaId === 'ibaraki_oarai' ? -6 : -4;
+  }
+
   const inSeason = fish.seas.includes(env.month);
   const pSeason = inSeason ? 1.0 : 0.45;
   const pTotal = Math.min(1.0, pArea * pSeason);
 
-  const raw = 42 + gA * 0.50 + gB * 0.48 + gC * 0.58 + ptBonus + spotBonus + baitBonus;
+  const raw = 42 + winterBaseOffset + gA * 0.50 + gB * 0.48 + gC * 0.58 + ptBonus + spotBonus + baitBonus;
   const finalScore = Math.max(0, Math.min(98, Math.round(raw * pTotal)));
   const rank = finalScore >= 76 ? '激熱' : finalScore >= 62 ? '好機' : finalScore >= 46 ? '成立' : '渋い';
   return { fishId: fish.id, score: finalScore, rank };
@@ -471,7 +488,7 @@ function summarizeSpotDay(spot, dayHours, areaId) {
 const CACHE_TTL_MS = 20 * 60 * 1000;
 
 export async function fetchGroupForecast(groupKey, groupConfig, { forceRefresh = false } = {}) {
-  const cacheKey = `shore_bi_v51_${groupKey}`;
+  const cacheKey = `shore_bi_v52_${groupKey}`;
   let staleCached = null;
   try {
     const raw = localStorage.getItem(cacheKey);
@@ -541,5 +558,93 @@ export async function fetchGroupForecast(groupKey, groupConfig, { forceRefresh =
     // ignore quota errors
   }
 
-  return { ...payload, fromCache: false };
+  return { ...payload, fromCache: false, offlineFallback: false };
 }
+
+/**
+ * Generates concrete, honest, real-world field advice tailored to
+ * season, sea temperature, spot terrain, wind/wave, fish target, and time window.
+ */
+export function buildTacticalAdvice({ spot, dayObj, sum, fishId, timeWindow }) {
+  const month = Number(dayObj.dateKey.slice(5, 7));
+  const isWinter = [12, 1, 2, 3].includes(month);
+  const isSummer = [6, 7, 8, 9].includes(month);
+  const pt = spot.pointType;
+  const seaTemp = sum.seaTemp;
+  const effWind = sum.effWind ?? 3;
+  const isBouzu = fishId === 'bouzu_escape';
+  const targetFish = FISH_MAP[sum.fishId] || FISH_MAP[fishId] || FISH_MASTERS[0];
+  const sun = sunTimesJst(dayObj.dateKey);
+  const duskStart = Math.floor(sun.sunset - 1.2);
+  const duskEnd = Math.ceil(sun.sunset + 1.2);
+
+  // 1. Season & Water Temp Reality Check
+  let reality = '';
+  if (isBouzu) {
+    if (isWinter) {
+      const tempNote = seaTemp !== null
+        ? (seaTemp < 14.5 ? `水温${seaTemp}℃（冬期・低水温で渋め）` : `水温${seaTemp}℃（冬期としてはまだ魚が動く帯）`)
+        : `${month}月（冬期・底物中心）`;
+      reality = `${tempNote}。サビキ単独で群れ待ちするとボウズリスクが高い時期です。主役は「生きエサ（青イソメ）＋底ベタ」に振り切るのが一番手堅いです。`;
+    } else if (isSummer) {
+      reality = `${month}月${seaTemp !== null ? `・水温${seaTemp}℃` : ''}（高活性シーズン）。サビキの回遊魚（アジ・イワシ・サバ）と足元五目の両輪でボウズ回避率が非常に高い時期です。`;
+    } else {
+      reality = `${month}月${seaTemp !== null ? `・水温${seaTemp}℃` : ''}（好シーズン）。回遊魚と足元の根魚・ハゼの両方が狙えるため、まずは足元エサ釣りで1匹確保しつつ回遊を待つと盤石です。`;
+    }
+  } else {
+    reality = `${targetFish.name}狙い（${month}月${seaTemp !== null ? `・水温${seaTemp}℃` : ''}）。潮が動くタイミング（${dayObj.tideName}）とマヅメ帯の集中勝負が基本です。`;
+  }
+
+  // 2. Movement & Timing Strategy (足元探り歩き・夕マヅメ活用など)
+  let movement = '';
+  if (isBouzu) {
+    if (isWinter) {
+      const hasDusk = timeWindow.end >= duskStart && timeWindow.start <= duskEnd;
+      const timingHint = hasDusk
+        ? `特に ${duskStart}:30〜${duskEnd}:00（日没前後）はカサゴ・メバル・ドンコ・アジが一気に口を使い始める最大の勝負タイムです。`
+        : `選択時間帯（${timeWindow.short}）は真昼寄りで活性が落ちやすいので、もし都合がつけば ${duskStart}:30〜${duskEnd}:00（夕マヅメ〜暗くなり始め）を少し絡めると釣果が跳ね上がります。`;
+      if (pt === 'bay') {
+        movement = `河口・内湾の護岸キワや橋脚のヨレを、5分アタリがなければ2〜3m横に歩きながら探る（ランガン）のが鉄則。${timingHint}`;
+      } else if (pt === 'pier') {
+        movement = `冬は魚が壁際や捨石の隙間にじっとしています。同じ場所で粘らず、堤防のヘチ（足元1m以内）を5分反応なし→2m横へ移動して「魚の目の前に落とす」探り歩きが最有効。${timingHint}`;
+      } else {
+        movement = `サーフ・磯では波打ち際のカケアガリや構造物（ヘッドランド・テトラ際）付近に絞って探るのが効率的。${timingHint}`;
+      }
+    } else {
+      movement = pt === 'pier' || pt === 'bay'
+        ? `朝夕のマヅメは回遊狙いのサビキ、日中は堤防の影や橋脚キワを足元胴突きで探り歩くと途切れず魚信が出やすいです。`
+        : `朝夕マヅメの波が落ち着いたタイミングで砂地のブレイク（手前の深み）を丁寧にズル引きするのが有効です。`;
+    }
+  } else {
+    movement = `ベスト時合は ${String(sum.bestHour).padStart(2, '0')}:00前後。1時間前から入って地形や潮目を確認し、時合後2時間で無反応なら見切って次点スポットへ動く組み立てが効率的です。`;
+  }
+
+  // 3. Concrete Rig & Bait Tuning
+  let rig = '';
+  if (isBouzu) {
+    if (isWinter) {
+      rig = pt === 'bay'
+        ? `①ちょい投げ（オモリ5〜8号＋キス針6〜7号＋青イソメ2〜3cmに短くカット）で落ちハゼ・カレイ・セイゴ狙い ②護岸キワ・橋脚下の足元胴突き（袖5〜7号）でカサゴ・ドンコ・クロダイ狙い。`
+        : `①小さめの針（袖5〜7号）の足元胴突き＋青イソメを2〜3cmに短く切って底トントン（カサゴ・メバル・ドンコ・ベラ・カワハギ） ②砂地があればちょい投げ（キス針6〜7号） ③夕マヅメに周囲で釣れ始めた時だけサビキ4〜5号。`;
+    } else {
+      rig = `①サビキ4〜5号＋チューブアミ姫（回遊時） ②足元胴突き（ハリス1.5号＋青イソメ/サバ切身）でカサゴ・ベラ・カワハギ ③砂地へちょい投げ（キス針7号）でシロギス・ハゼ。`;
+    }
+  } else {
+    rig = `${targetFish.gear}。本命が渋い時間帯の保険に「青イソメ＋足元胴突き」を1セット忍ばせておくとボウズを防げます。`;
+  }
+
+  // 4. Wind & Wave Field Adjustment
+  let adjust = '';
+  if (effWind >= 6.5) {
+    adjust = `${sum.windDirJa}風が強め（実効${effWind}m/s・${sum.windRelLabel}）。糸フケでアタリが消えやすいため、オモリを普段より重め（5〜10号）にして竿先を海面に下げ、足元バーチカル重視で攻めると快適です。`;
+  } else if (sum.windSheltered && (sum.rawWind ?? 0) >= 4) {
+    adjust = `${sum.windDirJa}風の風裏（外気${sum.rawWind}m → 実効${effWind}m/s）で釣りやすい好条件。軽めのオモリ（3〜5号）でも底が取りやすく、繊細なアタリが拾えます。`;
+  } else if (sum.effWave !== null && sum.effWave >= 1.2) {
+    adjust = `やや波気あり（実効${sum.effWave}m）。波が這い上がる低い護岸やテトラ帯は避け、足場の高い安全エリア・港内側で足元狙いに徹してください。`;
+  } else {
+    adjust = `風（${sum.windDirJa}${effWind}m/s・${sum.windRelLabel}）・波ともに落ち着いており、軽めの仕掛け（オモリ3〜5号）で丁寧に底をトレースできる絶好のコンディションです。`;
+  }
+
+  return { reality, movement, rig, adjust };
+}
+
