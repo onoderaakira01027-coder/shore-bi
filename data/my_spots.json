@@ -631,10 +631,10 @@
       ]
     },
     "kashima_choshi": {
-      "shortLabel": "鹿島・銚子",
-      "driveFromKuki": "車 約1h35m〜1h55m",
-      "title": "鹿島・波崎・銚子 ピンポイント比較",
-      "region": "茨城南〜千葉北東（鹿島灘）",
+      "shortLabel": "鹿島・銚子・飯岡",
+      "driveFromKuki": "車 約1h35m〜2h",
+      "title": "鹿島・波崎・銚子・飯岡 ピンポイント比較",
+      "region": "茨城南〜千葉北東（鹿島灘・九十九里北端）",
       "areaId": "kashima_choshi",
       "upstreamRain": {
         "name": "利根川下流（香取・佐原）",
@@ -642,8 +642,8 @@
         "lon": 140.4950
       },
       "baitShop": {
-        "name": "鹿島つりえさセンター（活きエサ専門店）",
-        "hours": "早朝営業あり（釣行前に最新営業時間要確認）",
+        "name": "鹿島つりえさセンター／飯岡・渡辺釣具店（自販機あり）",
+        "hours": "早朝営業あり・飯岡周辺は渡辺釣具店/岩井釣具店にイソメ自販機あり",
         "lat": 35.9102,
         "lon": 140.6725
       },
@@ -756,12 +756,32 @@
           "access": { "parking": "名洗港海浜公園Pあり", "toilet": "海浜公園トイレ完備", "toiletWarning": false },
           "regulationStatus": "partial_restricted",
           "regulationNote": "銚子マリーナ側の長い堤防は立入禁止。海に向かって右側の名洗港海浜公園側堤防のみ開放。北〜北西風の最強風裏＆屏風ヶ浦の好景観"
+        },
+        {
+          "id": "iioka_port",
+          "name": "旭・飯岡漁港（港内開放護岸・新堤防）",
+          "shortName": "飯岡漁港",
+          "lat": 35.6945,
+          "lon": 140.7280,
+          "marineLat": 35.675,
+          "marineLon": 140.735,
+          "pointType": "pier",
+          "castBearing": 165,
+          "windShelterRanges": [[280, 360], [0, 65]],
+          "windShelterFactor": 0.68,
+          "waveShelterFactor": 0.55,
+          "waveExposedRanges": [[110, 240]],
+          "fishBonus": { "bouzu_escape": 10, "aji": 9, "hirame": 7, "magochi": 7, "mebaru": 7, "seabass": 7, "black_bream": 7 },
+          "access": { "parking": "いいおかみなと公園無料P・港内開放護岸（漁業作業車優先・禁止域駐禁）", "toilet": "いいおかみなと公園公衆トイレ完備（24h）", "toiletWarning": false },
+          "regulationStatus": "partial_restricted",
+          "regulationNote": "2026年12月確認：刑部岬側の長い大堤防・新堤防先端・漁業関係施設は立入禁止。港内の開放護岸（車横付け可）やいいおかみなと公園横・安全柵付き新堤防の開放部のみ釣り可。北〜北東風の最強風裏（刑部岬の陰）でアジ・イワシ・ハゼ・シロギス・イシモチ・カサゴ・ヒラメ定番"
         }
       ],
       "excludedNotices": [
         "鹿島港の魚釣園以外の全港湾施設（北/南/中央防波堤・公共埠頭等）：転落死亡事故多発により関係者以外立入禁止（検挙例あり）のため除外",
         "波崎漁港の立入禁止防波堤：転落事故防止のため除外",
-        "銚子・夫婦ヶ鼻堤防＆黒生港の4本堤防・銚子マリーナ長堤防：立入禁止のため除外"
+        "銚子・夫婦ヶ鼻堤防＆黒生港の4本堤防・銚子マリーナ長堤防：立入禁止のため除外",
+        "飯岡漁港・刑部岬側の長い大堤防＆新堤防先端・漁業施設：立入禁止柵設置のため開放護岸・新堤防開放部のみ利用"
       ]
     },
     "uchibo": {
