@@ -382,13 +382,34 @@ button, select, input {
     padding: 7px 4px 6px;
     min-height: 50px;
   }
-  .select-wrap, .select-wrap-time {
+  .select-wrap, .select-wrap-time, .select-wrap-spot {
     min-width: 140px;
     max-width: none;
+  }
+  .select-wrap-spot {
+    flex-basis: 100%;
   }
   .btn, .btn-sm, .icon-btn, .area-pill {
     min-height: 42px;
   }
+}
+
+.field-select.is-focused-spot {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-weight: 800;
+}
+
+.spot-hour-fish-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+  font-size: 12px;
+  align-items: center;
 }
 
 /* ==========================================================================
