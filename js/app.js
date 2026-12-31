@@ -581,6 +581,18 @@ function buildAdvicePrompt({ dayIdx, spotId = null, includeOnsite = false }) {
     .map((hr) => `${String(hr.h).padStart(2, '0')}時:${effScoreAt(hr)}点(${hr.windDirJa}${hr.effWind}m)`)
     .join(' → ');
 
+  const mainScore = s.isWindowed ? s.avgScore : s.score;
+  const backupScore = backup ? (backup.sum.isWindowed ? backup.sum.avgScore : backup.sum.score) : null;
+  const backupDiff = backupScore !== null ? backupScore - mainScore : 0;
+
+  const auditFlags = [];
+  if (s.verdict === 'nogo') auditFlags.push('出釣非推奨(NG判定)');
+  else if (mainScore < 55) auditFlags.push(`低スコア帯(${mainScore}点)`);
+  if (backup && backupDiff >= 15) auditFlags.push(`エリア内に+${backupDiff}点優位な候補(${backup.spot.name})あり`);
+  if (app.fish === 'bouzu_escape' && (main.spot.pointType === 'surf' || main.spot.pointType === 'rock')) {
+    auditFlags.push(`ボウズ逃れ目標に対し${main.spot.pointTypeLabel}は不利`);
+  }
+
   const lines = [
     '[SHORE-BI-ADVICE]',
     `エリア: ${app.forecast.title}`,
@@ -588,10 +600,10 @@ function buildAdvicePrompt({ dayIdx, spotId = null, includeOnsite = false }) {
     `日の出/日没: ${dayObj.sunriseStr} / ${dayObj.sunsetStr} | 満干潮: ${tideStr || '-'}`,
     `行ける時間帯: ${win.label}`,
     `ターゲット: ${getFishLabel(app.fish)}`,
-    `注目スポット: ${main.spot.name}（${s.isWindowed ? `時間帯平均${s.avgScore}点 / 最大${s.peakScore}点` : `${s.score}点`} / ${s.label}）`,
+    `注目スポット: ${main.spot.name} [${main.spot.pointTypeLabel}・${main.spot.bearingLabel}]（${s.isWindowed ? `時間帯平均${s.avgScore}点 / 最大${s.peakScore}点` : `${s.score}点`} / ${s.label}）`,
     `・天気/気温: ${wx.icon}${wx.label}(雨${s.precip1h}mm/h) ${airTxt}`,
     `・時間帯ピーク: ${String(s.bestHour).padStart(2, '0')}:00前後（最有力: ${s.fishShort}）`,
-    `・好調帯(62点以上): ${s.goodBandsWin.length ? s.goodBandsWin.join('・') : 'ピーク中心'}`,
+    `・好調帯(62点以上): ${s.goodBandsWin.length ? s.goodBandsWin.join('・') : 'なし（全時間62点未満）'}`,
     `・時間別推移: ${trendLine}`,
     `・ピーク時風: ${s.windDirJa} 実効${s.effWind}m/s（外気${s.rawWind}m/s・突風${s.windGust ?? '-'}m/s・${s.windRelLabel}${s.windSheltered ? '・風裏' : ''}）`,
     `・波/水温: ${waveTxt} / 水温 ${tempTxt}`,
@@ -599,9 +611,11 @@ function buildAdvicePrompt({ dayIdx, spotId = null, includeOnsite = false }) {
   ];
 
   if (s.alerts?.length) lines.push(`・安全警告: ${s.alerts.join(' / ')}`);
+  if (auditFlags.length) lines.push(`・自動シビア警告: ${auditFlags.join(' / ')}`);
 
   if (backup) {
-    lines.push(`次点バックアップ: ${backup.spot.name}（${backup.sum.isWindowed ? `平均${backup.sum.avgScore}点/最大${backup.sum.peakScore}点` : `${backup.sum.score}点`} / ピーク${String(backup.sum.bestHour).padStart(2, '0')}:00 / ${backup.sum.windDirJa}${backup.sum.effWind}m）`);
+    const diffTag = backupDiff >= 10 ? `【注目スポットより+${backupDiff}点優位】` : '';
+    lines.push(`次点バックアップ: ${backup.spot.name} [${backup.spot.pointTypeLabel}]（${backup.sum.isWindowed ? `平均${backup.sum.avgScore}点/最大${backup.sum.peakScore}点` : `${backup.sum.score}点`} / ピーク${String(backup.sum.bestHour).padStart(2, '0')}:00 / ${backup.sum.windDirJa}${backup.sum.effWind}m）${diffTag}`);
   }
 
   // Auto-attach registered tackle
@@ -630,9 +644,15 @@ function buildAdvicePrompt({ dayIdx, spotId = null, includeOnsite = false }) {
   }
 
   lines.push('');
+  lines.push('【回答ルール：忖度禁止・シビア判定（必須）】');
+  lines.push('ユーザーへの迎合・お世辞・希望的観測は一切禁止。監査（レッドチーム）目線でシビアに回答してください。');
+  lines.push('1. 結論ファースト：冒頭に「判定：GO / 条件付き / 移動推奨 / 中止推奨」と正直な「ボウズ確率感（低・中・高・極めて高）」を明記。スコア55点未満・他スポットと15点以上の差・条件不適合なら「ここは厳しい／別場所へ行くべき」とハッキリ止めること。');
+  lines.push('2. タックル物理チェック：手持ち竿の公式スペック（錘負荷・自重・素材）とライン・エサ前提に対し、物理的に無理がある釣法（適正下限を大きく割る軽量ルアー等）は肯定せず却下し、竿の本領に合う仕掛けへ修正すること。未確認前提（糸号数・生エサ有無など）は必ず明示。');
+  lines.push('3. 残り時間・移動の算数検算：移動案を出す場合は「片付け＋移動＋準備（計25〜35分目安）」を差し引いた実釣可能時間を必ず計算し、実釣30分未満になる遅い見切り移動（「○時まで粘って移動」等）は提案しないこと。');
+  lines.push('4. マイナス要因・安全最優先：写真や現地情報がある場合、波返りをサラシと美化する等の楽観解釈は厳禁。安全リスク（濡れた傾斜護岸・海苔・上げ潮・セット波・立入禁止）や流れ藻・濁りを最優先で指摘すること。');
   lines.push(includeOnsite
-    ? '今の現地状況を踏まえて、このまま続行すべきか／仕掛けをどう変えるか／次点スポットへ移動すべきかアドバイスください！'
-    : 'この行ける時間帯・時間別の推移・手持ちタックルを踏まえて、具体的な狙い方・おすすめ仕掛け（ボウズ逃れ保険込み）・渋い時間の過ごし方をアドバイスください！');
+    ? '上記ルールに従い、今の現地状況から「即撤収／即移動／仕掛け変更して続行」のどれを選ぶべきか、厳しい現実と最短の最善手を回答してください。'
+    : '上記ルールに従い、この場所・時間帯・手持ちタックルで本当に行く価値があるか（移動・中止すべきか）、行く場合の現実的な狙い方と限界を回答してください。');
 
   return lines.join('\n');
 }
