@@ -1,4 +1,4 @@
-import { FISH_MASTERS, FISH_MAP, fetchGroupForecast, fetchAllGroupsForecast, buildTacticalAdvice, weatherInfo } from './scoring.js';
+import { FISH_MASTERS, FISH_MAP, fetchGroupForecast, fetchAllGroupsForecast, buildTacticalAdvice, buildTackleRecommendation, weatherInfo } from './scoring.js';
 
 const SPOT_COLORS_LIGHT = ['#09637c', '#c2610c', '#0b6e55', '#1d4ed8', '#be123c', '#475569', '#059669', '#0284c7'];
 const SPOT_COLORS_DARK  = ['#38bdf8', '#fbbf24', '#34d399', '#818cf8', '#fb7185', '#cbd5e1', '#2dd4bf', '#60a5fa'];
@@ -855,6 +855,54 @@ async function loadAllKantoForecast({ forceRefresh = false } = {}) {
   }
 }
 
+function renderTackleRecHtml({ spot, dayObj, sum, fishId = app.fish, compact = false }) {
+  const rec = buildTackleRecommendation({
+    spot,
+    dayObj,
+    sum,
+    fishId,
+    tackleMaster: app.tackleMaster,
+  });
+  const fit = rec.myCheck;
+  const badgeCls = fit.status === 'good' ? 'badge-prime' : fit.status === 'partial' ? 'badge-warn' : fit.status === 'mismatch' ? 'badge-nogo' : 'badge-tag';
+
+  if (compact) {
+    const fitTextCls = fit.status === 'good' ? 'is-good' : fit.status === 'partial' ? 'is-partial' : 'is-mismatch';
+    return `
+      <div class="tackle-rec-compact">
+        <div class="tackle-rec-compact-head">
+          <span>🎣 おすすめタックル</span>
+          ${fit.badge ? `<span class="badge ${badgeCls}" style="font-size:10.5px; padding:2px 7px;">${esc(fit.badge)}</span>` : ''}
+        </div>
+        <div class="tackle-rec-compact-sub">${esc(rec.ideal.shortSummary)}</div>
+        ${fit.headline ? `<div class="tackle-rec-compact-fit ${fitTextCls}">${esc(fit.headline)}</div>` : ''}
+      </div>
+    `;
+  }
+
+  const fitBoxCls = fit.status === 'good' ? 'tackle-fit-good' : fit.status === 'partial' ? 'tackle-fit-partial' : 'tackle-fit-mismatch';
+  return `
+    <div class="tackle-rec-panel">
+      <div class="tackle-rec-head">
+        <span>🎣 おすすめタックル構成（${esc(spot.shortName)} ／ ${esc(getFishLabel(fishId))}）</span>
+        ${fit.badge ? `<span class="badge ${badgeCls}">${esc(fit.badge)}</span>` : ''}
+      </div>
+      <div class="tackle-rec-grid">
+        <div><strong>竿：</strong>${esc(rec.ideal.rod)}</div>
+        <div><strong>リール：</strong>${esc(rec.ideal.reel)}</div>
+        <div><strong>ライン：</strong>${esc(rec.ideal.line)}</div>
+        <div><strong>仕掛け・重さ：</strong>${esc(rec.ideal.rig)}</div>
+      </div>
+      ${fit.status !== 'none' ? `
+        <div class="tackle-fit-box ${fitBoxCls}">
+          <strong>${esc(fit.headline)}</strong><br>
+          <span>${esc(fit.detail)}</span>
+        </div>
+      ` : ''}
+    </div>
+  `;
+}
+
 function renderBestOfBestTab() {
   const container = $('tab-bestofbest');
   if (!container) return;
@@ -983,6 +1031,7 @@ function renderBestOfBestTab() {
           ${runnerUps ? `<div style="font-size:12.5px; color:var(--text-secondary); margin-top:6px;">次点：${runnerUps}</div>` : ''}
           ${s.alerts?.length ? `<div style="font-size:12.5px; font-weight:700; color:var(--danger); margin-top:6px;">▲ ${esc(s.alerts.join(' / '))}</div>` : ''}
         </div>
+        ${renderTackleRecHtml({ spot: sp, dayObj: sp.days[safeDayIdx], sum: s, fishId: app.fish, compact: false })}
         <div class="hero-actions" style="margin-top:2px;">
           <button type="button" class="btn btn-primary" id="btnBobTopAdvice">💬 関東Best10でAIに作戦相談</button>
           <button type="button" class="btn" id="btnBobTopDetail">📍 1位「${esc(sp.shortName)}」を深掘り</button>
@@ -1166,6 +1215,8 @@ function renderBestOfBestTab() {
                     <div class="kv-val" style="color:var(--primary);">${s.tags.length ? esc(s.tags.join('・')) : pressureArrow(s.pressureChange3h ?? 0)}</div>
                   </div>
                 </div>
+
+                ${renderTackleRecHtml({ spot: sp, dayObj, sum: s, fishId: app.fish, compact: true })}
 
                 ${sp.access ? `
                   <div class="access-row">
@@ -1914,6 +1965,9 @@ function renderRankingTab() {
                 <div>${esc(adv.adjust)}</div>
               </div>
             </div>
+            <div style="margin-top:10px;">
+              ${renderTackleRecHtml({ spot: top.spot, dayObj: top.spot.days[app.dayIdx], sum: topSum, fishId: app.fish, compact: false })}
+            </div>
           </div>
         `;
       })()}
@@ -1969,6 +2023,8 @@ function renderRankingTab() {
                   <div class="kv-val" style="color:var(--primary);">${s.tags.length ? esc(s.tags.join('・')) : pressureArrow(s.pressureChange3h ?? 0)}</div>
                 </div>
               </div>
+
+              ${renderTackleRecHtml({ spot: sp, dayObj: sp.days[app.dayIdx], sum: s, fishId: app.fish, compact: true })}
 
               ${sp.access ? `
                 <div class="access-row">

@@ -1416,3 +1416,334 @@ export function buildTacticalAdvice({ spot, dayObj, sum, fishId, timeWindow }) {
 
   return { reality, movement, rig, adjust };
 }
+
+function parseRodProfile(rod) {
+  const name = typeof rod === 'string' ? rod : (rod?.name || '');
+  const spec = typeof rod === 'string' ? '' : (rod?.spec || '');
+  const use = typeof rod === 'string' ? '' : (rod?.use || '');
+  const text = `${name} ${spec} ${use}`;
+
+  let minG = null;
+  let maxG = null;
+  const gMatch = text.match(/(\d+(?:\.\d+)?)\s*[〜~\-]\s*(\d+(?:\.\d+)?)\s*g/i);
+  if (gMatch) {
+    minG = Number(gMatch[1]);
+    maxG = Number(gMatch[2]);
+  } else {
+    const gouMatch = text.match(/(\d+(?:\.\d+)?)\s*[〜~\-]\s*(\d+(?:\.\d+)?)\s*号/);
+    if (gouMatch) {
+      minG = Math.round(Number(gouMatch[1]) * 3.75 * 10) / 10;
+      maxG = Math.round(Number(gouMatch[2]) * 3.75 * 10) / 10;
+    }
+  }
+
+  const isThrowRod = /振出投げ|ショートスイング|投げ竿|サーフ振出|遠投磯|ちょい投げ/.test(text);
+  const isLightLure = /アジング|メバリング|ライトゲーム|UL|ソリッドティップ/.test(text);
+  const isEging = /エギング|エギ/.test(text);
+  const isSurfOrSeaLure = /シーバス|サーフルアー|フラット|ショアジギ|ジギング|ML|MH|9\.|10\./.test(text) && !isThrowRod;
+  const shortName = name.replace(/^ダイワ\s*|^シマノ\s*/i, '').trim() || name;
+
+  return { name, shortName, spec, minG, maxG, isThrowRod, isLightLure, isEging, isSurfOrSeaLure };
+}
+
+/**
+ * Generates concrete tackle recommendations (rod, reel, line, rig/lure weight)
+ * tailored to spot terrain, cast restrictions, target fish, season & wind,
+ * plus an honest zero-sycophancy compatibility check against registered tackle.
+ */
+export function buildTackleRecommendation({ spot, dayObj, sum, fishId, tackleMaster = null }) {
+  const month = Number(dayObj.dateKey.slice(5, 7));
+  const isWinter = [12, 1, 2].includes(month);
+  const isAutumn = [9, 10, 11].includes(month);
+  const pt = spot.pointType;
+  const effWind = sum.effWind ?? 3;
+  const effWave = sum.effWave ?? 0.5;
+  const windy = effWind >= 4.5 || (sum.windGust ?? 0) >= 10 || effWave >= 1.0;
+  const effectiveFishId = fishId === 'best' ? sum.fishId : fishId;
+
+  let rod = '';
+  let reel = '';
+  let line = '';
+  let rig = '';
+  let shortSummary = '';
+  let needCategory = 'bait_throw';
+  let idealMinG = 15;
+  let idealMaxG = 45;
+
+  if (effectiveFishId === 'bouzu_escape') {
+    if (spot.castRestricted) {
+      rod = '万能竿・コンパクト竿・エギング竿 2.4〜3.0m（足元〜ちょい投げ対応）';
+      reel = 'スピニング 2500〜3000番';
+      line = 'ナイロン3号（または PE0.8〜1.0号＋リーダー3〜4号）';
+      rig = isWinter
+        ? `足元胴突き（袖5〜7号・オモリ${windy ? '8〜12号' : '5〜10号'}・青イソメ2〜3cm短め）＋周囲で回遊時のみサビキ4〜5号`
+        : `サビキ4〜5号＋チューブアミ姫（オモリ${windy ? '8〜10号' : '6〜8号'}）＋足元胴突き（青イソメ）`;
+      shortSummary = `万能竿2.4〜3m / 2500-3000番 / ${isWinter ? '足元胴突き(青イソメ)' : 'サビキ＋足元胴突き'}`;
+      needCategory = 'bait_drop';
+      idealMinG = 18;
+      idealMaxG = 45;
+    } else if (pt === 'surf') {
+      rod = 'ちょい投げ竿・振出投げ竿 3.0〜3.9m（錘負荷10〜20号）';
+      reel = 'スピニング 3000〜4000番';
+      line = 'PE1.0〜1.5号＋力糸（またはナイロン3〜4号）';
+      rig = `ジェット天秤/L型天秤（オモリ${windy ? '15〜20号' : '10〜15号'}）＋キス針6〜7号（ハリス1.5〜2号）＋青イソメ/ジャリメ`;
+      shortSummary = `振出投げ竿3〜3.9m / 3000-4000番 / 天秤${windy ? '15-20号' : '10-15号'}＋青イソメ`;
+      needCategory = 'bait_throw';
+      idealMinG = 37;
+      idealMaxG = 75;
+    } else {
+      rod = 'ちょい投げ竿・万能振出竿 2.7〜3.3m（錘負荷8〜15号）またはエギング竿 8.6ft M';
+      reel = 'スピニング 2500〜3000番';
+      line = 'PE0.8〜1.0号＋リーダー3〜4号（またはナイロン3号）';
+      rig = isWinter
+        ? `①天秤ちょい投げ（オモリ${windy ? '10〜15号' : '8〜12号'}・キス針6〜7号・青イソメ） ②足元胴突き（袖5〜7号・オモリ${windy ? '10号' : '6〜10号'}）`
+        : `①サビキ4〜5号＋アミ姫（カゴ${windy ? '8〜10号' : '6〜8号'}） ②天秤ちょい投げ/足元胴突き（青イソメ）`;
+      shortSummary = `万能/ちょい投げ竿2.7〜3.3m / 2500-3000番 / ${isWinter ? `天秤${windy ? '10-15号' : '8-12号'}・胴突き(青イソメ)` : 'サビキ＋ちょい投げ'}`;
+      needCategory = 'bait_throw';
+      idealMinG = 22;
+      idealMaxG = 56;
+    }
+  } else if (effectiveFishId === 'hirame' || effectiveFishId === 'magochi') {
+    if (spot.castRestricted) {
+      rod = '万能竿・シーバス竿 8.6〜9.6ft M（泳がせ／手前ワーム用）';
+      reel = 'スピニング 3000〜4000番';
+      line = 'PE1.0〜1.2号＋フロロリーダー5〜6号';
+      rig = '遠投禁止のため足元〜アンダースローの泳がせ仕掛け（小アジ/銀兵・オモリ8〜12号）または14〜20gワーム';
+      shortSummary = '8.6〜9.6ft M / 3000-4000番 / 足元泳がせ(小アジ) or 軽量ワーム';
+      needCategory = 'bait_drop';
+      idealMinG = 20;
+      idealMaxG = 45;
+    } else {
+      rod = pt === 'surf' ? 'サーフロッド 10〜10.6ft M〜MH（ルアー10〜45g）' : 'シーバス/フラットロッド 9.0〜9.6ft M（ルアー10〜35g）';
+      reel = 'スピニング 4000番（ハイギア XG/HG）';
+      line = 'PE1.0〜1.2号＋フロロリーダー5〜6号（20〜25lb）';
+      rig = windy
+        ? `向かい風/波対策：30〜40gシンペン・メタルジグ、または28gジグヘッド＋4インチシャッドワーム`
+        : `20〜30gシンペン・120mmミノー・20gジグヘッド＋4インチシャッドワーム`;
+      shortSummary = `${pt === 'surf' ? 'サーフ竿10ft M' : 'シーバス竿9.6ft M'} / 4000番 / PE1号 / ${windy ? '30-40gシンペン・ジグ' : '20-30gシンペン・ワーム'}`;
+      needCategory = 'mid_lure';
+      idealMinG = windy ? 28 : 18;
+      idealMaxG = 42;
+    }
+  } else if (effectiveFishId === 'seabass') {
+    rod = pt === 'surf' ? 'シーバス/サーフロッド 9.6〜10ft M' : 'シーバスロッド 8.6〜9.6ft ML〜M（ルアー7〜30g）';
+    reel = 'スピニング 3000〜4000番';
+    line = 'PE0.8〜1.0号＋フロロリーダー4〜5号（16〜20lb）';
+    rig = windy
+      ? '20〜26gバイブレーション・ヘビーシンペン（風切り優先）'
+      : '9〜12cmミノー・シンペン（10〜20g）・14〜20gバイブレーション';
+    shortSummary = `シーバス竿8.6〜9.6ft ML-M / 3000番 / PE1号 / ${windy ? '20-26gバイブ・シンペン' : '9-12cmミノー・シンペン'}`;
+    needCategory = 'mid_lure';
+    idealMinG = 10;
+    idealMaxG = 28;
+  } else if (effectiveFishId === 'blue_runner') {
+    if (spot.castRestricted) {
+      rod = '磯竿3号 / 振出投げ竿 3.0〜3.6m（泳がせ用）';
+      reel = 'スピニング 3000〜4000番';
+      line = 'PE1.2〜1.5号＋リーダー5〜6号（またはナイロン4号）';
+      rig = '遠投禁止：サビキで釣った小アジの足元〜ちょい投げ泳がせ仕掛け（オモリ10〜15号）';
+      shortSummary = '磯竿3号・振出竿 / 3000-4000番 / 小アジ泳がせ(オモリ10-15号)';
+      needCategory = 'bait_drop';
+      idealMinG = 35;
+      idealMaxG = 60;
+    } else {
+      rod = 'ライトショアジギングロッド 9.6〜10ft M〜MH（ジグ20〜50g）';
+      reel = 'スピニング 4000番（ハイギア）';
+      line = 'PE1.2〜1.5号＋フロロリーダー6〜7号（25lb前後）';
+      rig = `${windy ? '30〜40g' : '20〜40g'}メタルジグ（ブルピン・ゼブラグロー）または弓角・泳がせ釣り`;
+      shortSummary = `LSJ竿9.6〜10ft M-MH / 4000番 / PE1.2-1.5号 / ${windy ? '30-40gジグ' : '20-40gジグ'}`;
+      needCategory = 'heavy_lure';
+      idealMinG = 25;
+      idealMaxG = 45;
+    }
+  } else if (effectiveFishId === 'aji') {
+    rod = 'サビキ用万能竿 2.7〜3.6m（錘6〜12号）またはアジングロッド 6〜7ft UL';
+    reel = 'サビキ：2500〜3000番 ／ アジング：2000番';
+    line = 'サビキ：ナイロン2〜3号（PE0.8号） ／ アジング：エステル0.3号 or PE0.2〜0.3号＋リーダー1号';
+    rig = isAutumn
+      ? `サビキ5〜6号＋アミ姫（カゴ${windy ? '10号' : '6〜8号'}）／ アジング${windy ? '1.5〜2g' : '1〜1.5g'}ジグ単`
+      : `サビキ3〜5号＋アミ姫（カゴ${windy ? '8〜10号' : '6〜8号'}）／ アジング${windy ? '1.2〜1.5g' : '0.8〜1g'}ジグ単`;
+    shortSummary = `万能竿2.7-3.6m(サビキ) or アジング竿6ft / ${isAutumn ? 'サビキ5-6号' : 'サビキ3-5号'}・ジグ単`;
+    needCategory = 'light_or_sabiki';
+    idealMinG = 1;
+    idealMaxG = 38;
+  } else if (effectiveFishId === 'mebaru') {
+    rod = 'メバリング/ライトゲーム竿 7〜7.6ft UL〜L（ルアー0.5〜7g）または万能竿（胴突きエサ用）';
+    reel = 'スピニング 2000〜2500番';
+    line = 'ルアー：PE0.3〜0.4号＋リーダー1〜1.5号 ／ エサ：PE0.8号 or ナイロン2〜3号';
+    rig = `①青イソメ胴突き・ブラクリ（オモリ${windy ? '8〜10号' : '3〜8号'}） ②${windy ? '2〜3g' : '1〜2g'}ジグヘッド＋1.5〜2インチワーム`;
+    shortSummary = `ライト竿7ft UL-L(ワーム) or 万能竿(胴突き) / 2000-2500番 / 青イソメ胴突き・1-2gワーム`;
+    needCategory = 'light_or_sabiki';
+    idealMinG = 1;
+    idealMaxG = 38;
+  } else if (effectiveFishId === 'black_bream') {
+    rod = 'チニングロッド 7.6〜8ft ML（ルアー3〜15g）または磯竿1.5号／ヘチ竿';
+    reel = 'スピニング 2500〜3000番';
+    line = 'PE0.6〜0.8号＋フロロリーダー2.5〜3号（フカセはナイロン2号）';
+    rig = [6, 7, 8, 9, 10].includes(month)
+      ? `フリーリグ${windy ? '7〜10g' : '5〜7g'}＋クロー系ワーム、またはヘチ落とし込み（カニ/青イソメ）`
+      : 'ヘチ落とし込み・ブッコミ（青イソメ/コーン・オモリ8〜12号）またはウキフカセ';
+    shortSummary = `チニング竿7.6ft ML / 2500-3000番 / PE0.6-0.8号 / フリーリグ・落とし込み`;
+    needCategory = 'light_or_sabiki';
+    idealMinG = 5;
+    idealMaxG = 38;
+  } else if (effectiveFishId === 'bigfin_squid') {
+    rod = 'エギングロッド 8.3〜8.6ft ML〜M（エギ2.5〜3.5号）';
+    reel = 'スピニング 2500〜3000番（シャロースプール）';
+    line = 'PE0.6〜0.8号＋フロロリーダー2〜2.5号';
+    rig = isAutumn ? `エギ2.5〜3.0号${windy ? '（ディープ/シンカー追加）' : ''}` : `エギ3.5号${windy ? '（ディープ/シンカー追加）' : '（ノーマル＆シャロー）'}`;
+    shortSummary = `エギング竿8.3〜8.6ft ML-M / 2500番 / PE0.6号 / エギ${isAutumn ? '2.5-3.0号' : '3.5号'}`;
+    needCategory = 'eging';
+    idealMinG = 10;
+    idealMaxG = 22;
+  } else if (effectiveFishId === 'hairtail') {
+    rod = 'シーバス/ワインドロッド 8.6〜9ft M（ルアー10〜30g）または磯竿2〜3号（電気ウキ）';
+    reel = 'スピニング 3000番';
+    line = 'PE0.8〜1.0号＋フロロ5号＋先糸ワイヤー（またはフロロ8〜10号）';
+    rig = '引き釣りテンヤ（3〜5号）＋キビナゴ／ワインド14〜21g（グロー系）※歯対策のワイヤー必須';
+    shortSummary = '8.6-9ft M / 3000番 / PE0.8-1号＋ワイヤー / テンヤ(キビナゴ)・ワインド';
+    needCategory = 'mid_lure';
+    idealMinG = 14;
+    idealMaxG = 30;
+  } else if (effectiveFishId === 'blackfin_seabass') {
+    rod = 'ヒラスズキロッド 10.6〜11ft M〜MH（磯専用）＋磯スパイク＆救命胴衣必須';
+    reel = 'スピニング 4000〜5000番（XG）';
+    line = 'PE1.5〜2.0号＋フロロリーダー7〜8号（30lb）';
+    rig = '120〜140mmリップレスミノー・シンペン（20〜35g）';
+    shortSummary = 'ヒラ竿11ft MH / 4000-5000番 / PE1.5-2号 / 120-140mmミノー（※要磯装備）';
+    needCategory = 'heavy_lure';
+    idealMinG = 20;
+    idealMaxG = 40;
+  } else {
+    rod = '万能竿・シーバス竿 8.6〜9.6ft M';
+    reel = 'スピニング 3000番';
+    line = 'PE0.8〜1.0号＋リーダー3〜4号';
+    rig = FISH_MAP[effectiveFishId]?.gear || '足元胴突き・ちょい投げ（青イソメ）';
+    shortSummary = '万能竿8.6-9.6ft M / 3000番 / PE0.8-1号';
+    needCategory = 'bait_throw';
+    idealMinG = 15;
+    idealMaxG = 40;
+  }
+
+  // Evaluate compatibility against user's registered tackle (zero sycophancy!)
+  const rods = (tackleMaster?.rods || []).map(parseRodProfile).filter((r) => r.name);
+  const reels = tackleMaster?.reels || [];
+  const primaryReel = reels[0] ? (typeof reels[0] === 'string' ? reels[0] : reels[0].name) : '';
+  const reelLineUnconfirmed = reels.some((r) => typeof r !== 'string' && (!r.line || /未登録|未確認/.test(r.line)));
+  const lineReminder = reelLineUnconfirmed
+    ? ` ※${primaryReel || '手持ちリール'}の糸号数が未確認（${line.split('（')[0]}目安）。`
+    : '';
+
+  let myCheck = { status: 'none', badge: '', headline: '', detail: '' };
+
+  if (rods.length > 0) {
+    // Score each registered rod for this target & spot
+    let best = null;
+    for (const r of rods) {
+      let status = 'partial';
+      let headline = '';
+      let detail = '';
+
+      if (needCategory === 'bait_throw') {
+        if (r.isThrowRod) {
+          status = 'good';
+          const optWeight = r.minG && r.minG >= 35 ? (windy ? '15号' : '10〜15号') : (windy ? '10〜12号' : '8〜10号');
+          headline = `手持ち「${r.shortName}」で適合（天秤${optWeight}・胴突き◎）`;
+          detail = `錘負荷に素直に合うエサ釣り（天秤ちょい投げ＋青イソメ／足元胴突き）が本領発揮。${r.minG && r.minG >= 35 ? '※20g前後の軽量ルアーは下限未満のため非推奨。' : ''}${lineReminder}`;
+        } else if (r.isEging || r.isSurfOrSeaLure) {
+          status = 'good';
+          headline = `手持ち「${r.shortName}」でちょい投げ・胴突きOK`;
+          detail = `オモリ5〜8号の軽いちょい投げ・足元胴突きなら高感度でそのまま対応できます。${lineReminder}`;
+        } else {
+          status = 'partial';
+          headline = `手持ち「${r.shortName}」は足元・軽オモリ限定`;
+          detail = `オモリ3〜5号程度の足元胴突きに絞れば対応可能です。${lineReminder}`;
+        }
+      } else if (needCategory === 'bait_drop') {
+        if (r.isThrowRod) {
+          status = spot.castRestricted ? 'partial' : 'good';
+          headline = spot.castRestricted
+            ? `遠投禁止：手持ち「${r.shortName}」は足元胴突き・アンダースロー限定`
+            : `手持ち「${r.shortName}」で足元胴突き・泳がせ対応可`;
+          detail = `オーバーヘッド遠投は不可ですが、足元に落とす胴突き（オモリ8〜12号＋青イソメ）やサビキ・足元泳がせなら問題なく使えます。${lineReminder}`;
+        } else {
+          status = 'good';
+          headline = `手持ち「${r.shortName}」で足元狙い適合`;
+          detail = `足元胴突き・サビキ・手前ワームに扱いやすい長さです。${lineReminder}`;
+        }
+      } else if (needCategory === 'light_or_sabiki') {
+        if (r.isLightLure) {
+          status = 'good';
+          headline = `手持ち「${r.shortName}」でライトゲーム適合`;
+          detail = `ジグ単・軽量ワームをそのまま快適に扱えます。${lineReminder}`;
+        } else if (r.isThrowRod) {
+          status = 'partial';
+          headline = `手持ち「${r.shortName}」はエサ釣り専用（ライトワーム不可）`;
+          detail = `1〜5gのジグ単・ワームは竿が硬く重いため物理的に不可。この竿で行くならサビキ（カゴ8〜10号）または足元胴突き・ブッコミ（オモリ10号＋青イソメ）へ振り切ってください。${lineReminder}`;
+        } else {
+          status = 'partial';
+          headline = `手持ち「${r.shortName}」はエサ釣り・重めリグ寄り`;
+          detail = `極軽量1gジグ単は扱いづらいため、フロートリグ・重めリグかエサ釣りが現実的です。${lineReminder}`;
+        }
+      } else if (needCategory === 'eging') {
+        if (r.isEging) {
+          status = 'good';
+          headline = `手持ち「${r.shortName}」でエギング適合`;
+          detail = `エギ2.5〜3.5号をそのまま快適にシャクれます。${lineReminder}`;
+        } else {
+          status = 'mismatch';
+          headline = `手持ち「${r.shortName}」はエギング不向き`;
+          detail = `エギ（10〜20g）は${r.minG ? `適正下限（${r.minG}g）未満で` : ''}繊細なシャクリやイカのアタリが取れません。専用エギング竿（8.3〜8.6ft ML〜M）推奨、手持ち竿で行くなら五目エサへ切替を。${lineReminder}`;
+        }
+      } else if (needCategory === 'mid_lure') {
+        if (r.isSurfOrSeaLure || (r.isEging && pt !== 'surf')) {
+          status = 'good';
+          headline = `手持ち「${r.shortName}」でルアー適合`;
+          detail = `20g前後のミノー・シンペン・バイブレーションを快適に投げられます。${lineReminder}`;
+        } else if (r.isThrowRod) {
+          status = 'mismatch';
+          headline = `手持ち「${r.shortName}」は20g前後ルアー不向き`;
+          detail = `${r.minG ? `適正錘負荷の下限（${r.minG}g）を下回るため` : '振出投げ竿のため'}20gルアーは飛距離・底取り感度とも大きく落ちます。この竿で戦うなら35〜40g級ジグか天秤エサへ切替、ルアー本命なら9〜10ft Mのルアー竿が必須です。${lineReminder}`;
+        } else {
+          status = 'partial';
+          headline = `手持ち「${r.shortName}」は軽めルアー限定`;
+          detail = `竿の許容重量内のルアーに絞って運用してください。${lineReminder}`;
+        }
+      } else if (needCategory === 'heavy_lure') {
+        if (r.isSurfOrSeaLure) {
+          status = 'good';
+          headline = `手持ち「${r.shortName}」でショアジギ適合`;
+          detail = `30〜40gジグやミノーをそのまま扱えます。${lineReminder}`;
+        } else if (r.isThrowRod && effectiveFishId === 'blue_runner') {
+          status = 'partial';
+          headline = `手持ち「${r.shortName}」は40gジグただ巻き／泳がせなら可`;
+          detail = `重めの振出竿のため激しい連続シャクリは疲労しますが、40g級メタルジグのただ巻き・弓角・小アジ泳がせ（オモリ10〜15号）なら錘負荷に適合します。${lineReminder}`;
+        } else {
+          status = 'mismatch';
+          headline = `手持ち「${r.shortName}」はこの釣法に不向き`;
+          detail = `外洋の重いルアー操作や磯のやり取りには専用ロッド（${rod}）が必要です。${lineReminder}`;
+        }
+      }
+
+      const rank = status === 'good' ? 3 : status === 'partial' ? 2 : 1;
+      if (!best || rank > best.rank) {
+        best = { rank, status, headline, detail };
+      }
+    }
+
+    if (best) {
+      myCheck = {
+        status: best.status,
+        badge: best.status === 'good' ? '✅ 手持ち適合' : best.status === 'partial' ? '△ 条件付き対応' : '⚠ 手持ち竿不向き',
+        headline: best.headline,
+        detail: best.detail,
+      };
+    }
+  }
+
+  return {
+    ideal: { rod, reel, line, rig, shortSummary },
+    myCheck,
+  };
+}
+
