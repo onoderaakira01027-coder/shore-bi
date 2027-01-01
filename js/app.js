@@ -1,4 +1,4 @@
-import { FISH_MASTERS, FISH_MAP, fetchGroupForecast, buildTacticalAdvice, weatherInfo } from './scoring.js';
+import { FISH_MASTERS, FISH_MAP, fetchGroupForecast, fetchAllGroupsForecast, buildTacticalAdvice, weatherInfo } from './scoring.js';
 
 const SPOT_COLORS_LIGHT = ['#09637c', '#c2610c', '#0b6e55', '#1d4ed8', '#be123c', '#475569', '#059669', '#0284c7'];
 const SPOT_COLORS_DARK  = ['#38bdf8', '#fbbf24', '#34d399', '#818cf8', '#fb7185', '#cbd5e1', '#2dd4bf', '#60a5fa'];
@@ -63,6 +63,15 @@ const app = {
   intelMaster: { groups: {} },
   forecast: null,
 
+  // Cross-Kanto Best of Best state
+  allForecast: null,
+  allLoading: false,
+  allError: null,
+  bobTerrain: 'all',
+  bobDrive: 'all',
+  bobArea: 'all',
+  bobLimit: 10,
+
   groupKey: 'oarai',
   spotFilter: 'all',
   fish: 'bouzu_escape',
@@ -111,7 +120,7 @@ function saveLocalLog(entry) {
   lsSet(LOCAL_LOGS_KEY, JSON.stringify(next));
 }
 
-function getAllLogsForGroup(groupKey = app.groupKey) {
+function getAllLogsAllGroups() {
   const server = Array.isArray(app.logsMaster?.logs) ? app.logsMaster.logs : [];
   const local = loadLocalLogs();
   const seen = new Set();
@@ -121,9 +130,13 @@ function getAllLogsForGroup(groupKey = app.groupKey) {
     const key = item.id || `${item.date}_${item.spotId}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    if (!item.group || item.group === groupKey) merged.push(item);
+    merged.push(item);
   }
   return merged.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+}
+
+function getAllLogsForGroup(groupKey = app.groupKey) {
+  return getAllLogsAllGroups().filter((item) => !item.group || item.group === groupKey);
 }
 
 function formatSpotRecordBadge(spLogs) {
@@ -657,6 +670,656 @@ function buildAdvicePrompt({ dayIdx, spotId = null, includeOnsite = false }) {
   return lines.join('\n');
 }
 
+function getAllKantoRankedForDay(dayIdx, { applyFilters = true } = {}) {
+  if (!app.allForecast || !app.allForecast.spots?.length) return [];
+  const all = app.allForecast.spots
+    .filter((sp) => sp.days && sp.days[dayIdx])
+    .map((sp, idx) => ({
+      spot: sp,
+      color: getSpotColor(idx),
+      sum: evalSpotInWindow(sp, dayIdx, app.fish),
+    }));
+
+  const filtered = applyFilters
+    ? all.filter(({ spot }) => {
+        if (app.bobTerrain === 'safe' && !(spot.pointType === 'pier' || spot.pointType === 'bay')) return false;
+        if (app.bobTerrain === 'surf' && spot.pointType !== 'surf') return false;
+        if (app.bobTerrain === 'rock' && spot.pointType !== 'rock') return false;
+        if (app.bobDrive === '105' && (spot.driveMinMin ?? 999) > 105) return false;
+        if (app.bobDrive === '120' && (spot.driveMinMin ?? 999) > 120) return false;
+        if (app.bobArea !== 'all' && spot.groupKey !== app.bobArea) return false;
+        return true;
+      })
+    : all;
+
+  return filtered.sort((a, b) => {
+    const aNo = a.sum.verdict === 'nogo' ? 1 : 0;
+    const bNo = b.sum.verdict === 'nogo' ? 1 : 0;
+    if (aNo !== bNo) return aNo - bNo;
+    return (b.sum.displayScore - a.sum.displayScore)
+      || (b.sum.peakScore - a.sum.peakScore)
+      || ((a.sum.effWind ?? 99) - (b.sum.effWind ?? 99));
+  });
+}
+
+function buildBestOfBestAdvicePrompt({ dayIdx, focusItem = null, rankedList = [] }) {
+  if (!app.allForecast || !rankedList.length) return '';
+  const dk = app.allForecast.dates[dayIdx];
+  const f = fmtDate(dk);
+  const isW2 = dayIdx >= 7;
+  const win = getActiveWindow();
+  const top1 = rankedList[0];
+  const main = focusItem || top1;
+  const s = main.sum;
+  const dayObj = main.spot.days[dayIdx];
+  const waveTxt = s.effWave !== null ? `実効${s.effWave}m (沖${s.rawWave}m${s.waveExposed ? '・正面波' : ''})` : '長期目安（7日前から反映）';
+  const tempTxt = s.seaTemp !== null ? `${s.seaTemp}℃` : '長期目安';
+  const airTxt = s.airTemp !== null ? `気温${s.airTemp}℃(体感${s.feelsLike ?? s.airTemp}℃)` : '';
+  const wx = weatherInfo(s.weatherCode);
+  const tideStr = (dayObj.tideExtrema || []).map((e) => `${e.type === 'high' ? '満' : '干'}${e.time}(${e.cm}cm)`).join(' / ');
+
+  const trendStart = win.isAll ? 5 : win.start;
+  const trendEnd = win.isAll ? 19 : win.end;
+  const hourly = win.wraps
+    ? [...dayObj.hourly.filter((hr) => hr.h >= win.start), ...(main.spot.days[dayIdx + 1]?.hourly || []).filter((hr) => hr.h <= win.end)]
+    : dayObj.hourly.filter((hr) => hr.h >= trendStart && hr.h <= trendEnd);
+  const step = hourly.length > 10 ? 2 : 1;
+  const trendLine = hourly
+    .filter((_, idx) => idx % step === 0)
+    .map((hr) => `${String(hr.h).padStart(2, '0')}時:${effScoreAt(hr)}点(${hr.windDirJa}${hr.effWind}m)`)
+    .join(' → ');
+
+  const mainScore = s.isWindowed ? s.avgScore : s.score;
+  const top1Score = top1.sum.isWindowed ? top1.sum.avgScore : top1.sum.score;
+  const diffFromTop1 = main.spot.id !== top1.spot.id ? top1Score - mainScore : 0;
+
+  const auditFlags = [];
+  if (s.verdict === 'nogo') auditFlags.push('出釣非推奨(NG判定)');
+  else if (mainScore < 55) auditFlags.push(`低スコア帯(${mainScore}点)`);
+  if (diffFromTop1 >= 15) auditFlags.push(`関東1位(${top1.spot.name})と+${diffFromTop1}点差あり`);
+  if (app.fish === 'bouzu_escape' && (main.spot.pointType === 'surf' || main.spot.pointType === 'rock')) {
+    auditFlags.push(`ボウズ逃れ目標に対し${main.spot.pointTypeLabel}は不利`);
+  }
+
+  const top5Lines = rankedList.slice(0, 5).map((r, i) => {
+    const rs = r.sum;
+    const scTxt = rs.isWindowed ? `平均${rs.avgScore}点/最大${rs.peakScore}点` : `${rs.score}点`;
+    return `  ${i + 1}位: ${r.spot.name}（${r.spot.groupLabel} / ${r.spot.pointTypeLabel} / ${scTxt} / ${rs.windDirJa}${rs.effWind}m / ${r.spot.driveFromKuki || '-'}）`;
+  });
+
+  const lines = [
+    '[SHORE-BI-ADVICE]',
+    `エリア: 関東全域 Best of Best 横断比較（${app.allForecast.groupCount}エリア・全${app.allForecast.spots.length}箇所）`,
+    `日程: ${dk}(${f.wd}) / ${dayObj.tideName} (${isW2 ? '第2週・長期目安' : '第1週・精密予報'})`,
+    `日の出/日没: ${dayObj.sunriseStr} / ${dayObj.sunsetStr} | 満干潮: ${tideStr || '-'}`,
+    `行ける時間帯: ${win.label}`,
+    `ターゲット: ${getFishLabel(app.fish)}`,
+    `注目スポット: ${main.spot.name}（${main.spot.groupLabel} / ${main.spot.driveFromKuki || '-'}） [${main.spot.pointTypeLabel}・${main.spot.bearingLabel}]（${s.isWindowed ? `時間帯平均${s.avgScore}点 / 最大${s.peakScore}点` : `${s.score}点`} / ${s.label}）`,
+    `・天気/気温: ${wx.icon}${wx.label}(雨${s.precip1h}mm/h) ${airTxt}`,
+    `・時間帯ピーク: ${String(s.bestHour).padStart(2, '0')}:00前後（最有力: ${s.fishShort}）`,
+    `・好調帯(62点以上): ${s.goodBandsWin.length ? s.goodBandsWin.join('・') : 'なし（全時間62点未満）'}`,
+    `・時間別推移: ${trendLine}`,
+    `・ピーク時風: ${s.windDirJa} 実効${s.effWind}m/s（外気${s.rawWind}m/s・突風${s.windGust ?? '-'}m/s・${s.windRelLabel}${s.windSheltered ? '・風裏' : ''}）`,
+    `・波/水温: ${waveTxt} / 水温 ${tempTxt}`,
+    `・規制メモ: ${main.spot.regulationNote}`,
+  ];
+
+  if (s.alerts?.length) lines.push(`・安全警告: ${s.alerts.join(' / ')}`);
+  if (auditFlags.length) lines.push(`・自動シビア警告: ${auditFlags.join(' / ')}`);
+
+  lines.push('関東横断 TOP5候補:');
+  lines.push(...top5Lines);
+
+  const tackle = app.tackleMaster || {};
+  const rodTxt = (tackle.rods || []).map((r) => (typeof r === 'string' ? r : `${r.name}${r.spec ? '(' + r.spec + ')' : ''}`)).join(' / ');
+  const reelTxt = (tackle.reels || []).map((r) => (typeof r === 'string' ? r : `${r.name}${r.line ? '[' + r.line + ']' : ''}`)).join(' / ');
+  if (rodTxt || reelTxt || tackle.rigsAndLures?.length) {
+    lines.push(`手持ちタックル: 竿=${rodTxt || '未登録'} | リール=${reelTxt || '未登録'} | 仕掛け=${(tackle.rigsAndLures || []).join('、') || '未登録'}`);
+  }
+
+  const spLogs = getAllLogsAllGroups().filter((l) => l.spotId === main.spot.id).slice(0, 2);
+  if (spLogs.length) {
+    const logSummary = spLogs.map((l) => {
+      const ct = (l.catches || []).map((c) => `${c.fish}${c.count ? '×' + c.count : ''}`).join('・') || 'ボウズ';
+      return `${l.date}[${ct}/${(l.rigsUsed || []).join('・') || '-'}]`;
+    }).join(' ; ');
+    lines.push(`この場所の過去ログ: ${logSummary}`);
+  }
+
+  lines.push('');
+  lines.push('【回答ルール：忖度禁止・シビア判定（必須）】');
+  lines.push('ユーザーへの迎合・お世辞・希望的観測は一切禁止。監査（レッドチーム）目線でシビアに回答してください。');
+  lines.push('1. 結論ファースト：冒頭に「判定：GO / 条件付き / 移動推奨 / 中止推奨」と正直な「ボウズ確率感（低・中・高・極めて高）」を明記。スコア55点未満・他スポットと15点以上の差・条件不適合なら「ここは厳しい／別場所へ行くべき」とハッキリ止めること。');
+  lines.push('2. タックル物理チェック：手持ち竿の公式スペック（錘負荷・自重・素材）とライン・エサ前提に対し、物理的に無理がある釣法（適正下限を大きく割る軽量ルアー等）は肯定せず却下し、竿の本領に合う仕掛けへ修正すること。未確認前提（糸号数・生エサ有無など）は必ず明示。');
+  lines.push('3. 残り時間・移動の算数検算：移動案を出す場合は「片付け＋移動＋準備（計25〜35分目安）」を差し引いた実釣可能時間を必ず計算し、実釣30分未満になる遅い見切り移動（「○時まで粘って移動」等）は提案しないこと。');
+  lines.push('4. マイナス要因・安全最優先：写真や現地情報がある場合、波返りをサラシと美化する等の楽観解釈は厳禁。安全リスク（濡れた傾斜護岸・海苔・上げ潮・セット波・立入禁止）や流れ藻・濁りを最優先で指摘すること。');
+  lines.push('上記ルールに従い、この日のこの時間帯なら関東TOP5のうち本当にどこへ行くべきか（車移動時間・混雑/規制・手持ちタックル適合・釣果期待を含めて現実的に）シビアに選定＆作戦を回答してください。');
+
+  return lines.join('\n');
+}
+
+async function jumpToSpotDetail(groupKey, spotId) {
+  if (!app.spotsMaster?.groups?.[groupKey]) return;
+  const keepDayIdx = app.dayIdx;
+  const prevGroup = app.groupKey;
+  app.groupKey = groupKey;
+  app.spotFilter = spotId;
+  app.checkSpotId = spotId;
+  app.hiddenSpots.clear();
+  app.tab = 'ranking';
+  renderControls();
+  if (prevGroup !== groupKey || !app.forecast || app.forecast.groupKey !== groupKey) {
+    await loadForecast({ forceRefresh: false, fallbackGroup: prevGroup, applyUrlDay: false });
+    app.dayIdx = Math.max(0, Math.min((app.forecast?.dates.length || 1) - 1, keepDayIdx));
+    selectDayAndSpot(app.dayIdx, spotId);
+    renderAll();
+    switchTab('ranking');
+  } else {
+    selectDayAndSpot(keepDayIdx, spotId);
+    renderAll();
+    switchTab('ranking');
+  }
+  const fSp = getFocusedSpot();
+  if (fSp) showToast(`「${fSp.shortName}」の時間別詳細を表示しました`);
+}
+
+async function loadAllKantoForecast({ forceRefresh = false } = {}) {
+  if (!app.spotsMaster || app.allLoading) return;
+  app.allLoading = true;
+  app.allError = null;
+  if (app.tab === 'bestofbest') {
+    $('btnRefresh').disabled = true;
+    $('btnRefresh').textContent = '↻ 全58箇所取得中';
+    renderBestOfBestTab();
+  }
+  try {
+    app.allForecast = await fetchAllGroupsForecast(app.spotsMaster, { forceRefresh });
+    if (app.dayIdx >= app.allForecast.dates.length) app.dayIdx = 0;
+    if (app.tab === 'bestofbest') {
+      $('liveStatusText').textContent = app.allForecast.offlineFallback
+        ? `関東Best オフライン(${app.allForecast.groupCount}/${app.allForecast.totalGroupCount}エリア)`
+        : `関東全${app.allForecast.spots.length}箇所 ${app.allForecast.fetchedAtJst}更新${app.allForecast.fromCache ? '(キャッシュ)' : ''}`;
+      const dot = $('liveStatusDot');
+      if (dot) dot.style.background = app.allForecast.offlineFallback ? 'var(--warning)' : 'var(--success)';
+    }
+  } catch (err) {
+    app.allError = err?.message || '関東全域の予報取得に失敗しました';
+    if (app.allForecast) {
+      showToast(`更新に失敗しました（既存データを保持）: ${app.allError}`);
+    }
+  } finally {
+    app.allLoading = false;
+    $('btnRefresh').disabled = false;
+    $('btnRefresh').textContent = '↻ 最新';
+    if (app.tab === 'bestofbest') renderBestOfBestTab();
+  }
+}
+
+function renderBestOfBestTab() {
+  const container = $('tab-bestofbest');
+  if (!container) return;
+
+  if (app.allLoading && !app.allForecast) {
+    container.innerHTML = `
+      <div class="card loading-state">
+        <div class="spinner"></div>
+        <div style="font-weight:700; margin-bottom:6px;">関東10エリア・全58箇所の最新14日間予報を一括集計中...</div>
+        <div style="font-size:12.5px; color:var(--text-muted);">Open-Meteo（風・突風・波向・うねり・水温・72h流域雨量）をバッチ取得しています（約1〜2秒）</div>
+      </div>
+    `;
+    return;
+  }
+
+  if (app.allError && !app.allForecast) {
+    container.innerHTML = `
+      <div class="card loading-state">
+        <div style="font-weight:700; color:var(--danger); margin-bottom:10px;">⚠ 関東全域データの取得に失敗しました: ${esc(app.allError)}</div>
+        <button type="button" class="btn btn-primary" id="btnRetryBob">↻ もう一度取得する</button>
+      </div>
+    `;
+    const btn = $('btnRetryBob');
+    if (btn) btn.onclick = () => loadAllKantoForecast({ forceRefresh: true });
+    return;
+  }
+
+  if (!app.allForecast) {
+    container.innerHTML = `
+      <div class="card loading-state">
+        <button type="button" class="btn btn-primary" id="btnStartBob">👑 関東全58箇所の Best of Best を集計する</button>
+      </div>
+    `;
+    const btn = $('btnStartBob');
+    if (btn) btn.onclick = () => loadAllKantoForecast({ forceRefresh: false });
+    return;
+  }
+
+  const dates = app.allForecast.dates;
+  const safeDayIdx = Math.max(0, Math.min(dates.length - 1, app.dayIdx));
+  if (safeDayIdx !== app.dayIdx) app.dayIdx = safeDayIdx;
+  const dk = dates[safeDayIdx];
+  const f = fmtDate(dk);
+  const isW2 = safeDayIdx >= 7;
+  const win = getActiveWindow();
+
+  // Compute day-chip winners across all spots (unfiltered by area so date strip stays stable)
+  const dayWinners = dates.map((dKey, idx) => {
+    const list = getAllKantoRankedForDay(idx, { applyFilters: true });
+    return { dk: dKey, f: fmtDate(dKey), top: list[0] || null };
+  });
+
+  // Area summary (respecting terrain/drive filters, ignoring bobArea so user can switch areas freely)
+  const savedArea = app.bobArea;
+  app.bobArea = 'all';
+  const rankedAllAreas = getAllKantoRankedForDay(safeDayIdx, { applyFilters: true });
+  app.bobArea = savedArea;
+
+  const areaBestMap = new Map();
+  for (const item of rankedAllAreas) {
+    if (!areaBestMap.has(item.spot.groupKey)) {
+      areaBestMap.set(item.spot.groupKey, item);
+    }
+  }
+  const areaSummaries = Array.from(areaBestMap.values()).sort((a, b) => {
+    const aNo = a.sum.verdict === 'nogo' ? 1 : 0;
+    const bNo = b.sum.verdict === 'nogo' ? 1 : 0;
+    if (aNo !== bNo) return aNo - bNo;
+    return b.sum.displayScore - a.sum.displayScore;
+  });
+
+  const ranked = getAllKantoRankedForDay(safeDayIdx, { applyFilters: true });
+  const visible = ranked.slice(0, app.bobLimit);
+  const top = ranked[0] || null;
+  const logsAll = getAllLogsAllGroups();
+
+  const timePresets = [
+    { id: 'all', label: '終日' },
+    { id: 'dawn', label: '2〜8時' },
+    { id: 'morning', label: '5〜11時' },
+    { id: 'daytime', label: '9〜16時' },
+    { id: 'afternoon', label: '13〜19時' },
+    { id: 'night', label: '18〜23時' },
+    { id: 'custom', label: '時間指定…' },
+  ];
+
+  const hourOpts = Array.from({ length: 24 }, (_, h) => `<option value="${h}">${String(h).padStart(2, '0')}:00</option>`).join('');
+
+  let heroHtml = '';
+  if (top) {
+    const s = top.sum;
+    const sp = top.spot;
+    const wx = weatherInfo(s.weatherCode);
+    const scoreTxt = s.isWindowed ? `${win.short} 平均${s.avgScore}点（最大${s.peakScore}点）` : `${s.score}点（${s.label}）`;
+    const isNoGo = s.verdict === 'nogo';
+    const isTough = !isNoGo && s.displayScore < 55;
+    const heroCls = isNoGo ? 'is-nogo' : isTough ? 'is-tough' : '';
+    const navTop = `https://www.google.com/maps/dir/?api=1&destination=${sp.lat},${sp.lon}`;
+    const waveTxt = s.effWave !== null ? `実効波 ${s.effWave}m (沖${s.rawWave}m)` : isW2 ? '長期目安' : '波欠損';
+    const airTxt = s.airTemp !== null ? `${wx.icon}${s.airTemp}℃(体感${s.feelsLike ?? s.airTemp}℃)` : wx.icon;
+    const runnerUps = ranked.slice(1, 3).map((r, i) => `${i + 2}位: ${esc(r.spot.shortName)}（${esc(r.spot.groupLabel)} ${r.sum.displayScore}点）`).join(' ／ ');
+
+    heroHtml = `
+      <div class="bob-hero ${heroCls}">
+        <div>
+          <div class="hero-eyebrow">
+            👑 ${f.label}(${f.wd}) ${esc(win.label)} × ${esc(getFishLabel(app.fish))} — 関東全${ranked.length}候補の Best of Best
+            ${isW2 ? '（第2週・長期目安）' : '（第1週・精密予報）'}
+          </div>
+          <h2 class="hero-headline" style="margin-top:4px;">
+            ${isNoGo
+              ? `⚠ この日時は関東全域でも警戒条件あり（相対1位：${esc(sp.name)} ${s.displayScore}点）`
+              : isTough
+                ? `△ 関東全域でも渋めの日時（1位でも ${s.displayScore}点：${esc(sp.name)}）— 日程変更も検討`
+                : `1位は「${esc(sp.name)}」【${esc(sp.groupLabel)}】— ${esc(scoreTxt)}`}
+          </h2>
+          <div class="hero-meta" style="margin-top:6px;">
+            <span class="bob-area-badge">📍 ${esc(sp.groupLabel)}</span>
+            ${sp.driveFromKuki ? `<span>🚗 ${esc(sp.driveFromKuki)}</span>` : ''}
+            <span>${esc(airTxt)}${s.precip1h > 0 ? ` 雨${s.precip1h}mm` : ''}</span>
+            <span>🕒 ピーク <strong>${String(s.bestHour).padStart(2, '0')}:00</strong></span>
+            <span>${windArrowHtml(s.windDir, sp.castBearing, s.windRel ?? 90)} ${esc(s.windDirJa)} ${s.effWind}m/s</span>
+            <span>🌊 ${esc(waveTxt)}</span>
+            ${s.seaTemp !== null ? `<span>🌡 水温${s.seaTemp}℃</span>` : ''}
+          </div>
+          ${runnerUps ? `<div style="font-size:12.5px; color:var(--text-secondary); margin-top:6px;">次点：${runnerUps}</div>` : ''}
+          ${s.alerts?.length ? `<div style="font-size:12.5px; font-weight:700; color:var(--danger); margin-top:6px;">▲ ${esc(s.alerts.join(' / '))}</div>` : ''}
+        </div>
+        <div class="hero-actions" style="margin-top:2px;">
+          <button type="button" class="btn btn-primary" id="btnBobTopAdvice">💬 関東Best10でAIに作戦相談</button>
+          <button type="button" class="btn" id="btnBobTopDetail">📍 1位「${esc(sp.shortName)}」を深掘り</button>
+          <a href="${navTop}" target="_blank" rel="noopener noreferrer" class="btn">🧭 1位へナビ↗</a>
+        </div>
+      </div>
+    `;
+  } else {
+    heroHtml = `
+      <div class="card" style="text-align:center; padding:24px;">
+        <div style="font-weight:700; margin-bottom:8px;">絞り込み条件に一致するスポットがありません</div>
+        <button type="button" class="btn btn-primary btn-sm" id="btnBobResetFilters">絞り込みをリセット</button>
+      </div>
+    `;
+  }
+
+  const html = `
+    <div class="card" style="padding:14px 16px; margin-bottom:14px;">
+      <div class="card-header" style="margin-bottom:10px;">
+        <div>
+          <h2 class="section-title">👑 この日 × この時間の関東 Best of Best（全${app.allForecast.spots.length}箇所横断）</h2>
+          <p class="section-desc">
+            関東${app.allForecast.groupCount}エリアの全スポットを同条件（風裏・波向・潮汐・水温・季節）で一括採点し、TOP${Math.min(app.bobLimit, ranked.length)}を即ランキング
+            ${app.allForecast.offlineFallback ? '（⚠ オフライン一部キャッシュ）' : ''}
+          </p>
+        </div>
+        <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+          <button type="button" class="btn btn-sm" id="btnBobPrevDay" ${safeDayIdx === 0 ? 'disabled' : ''}>← 前日</button>
+          <button type="button" class="btn btn-sm" id="btnBobNextDay" ${safeDayIdx >= dates.length - 1 ? 'disabled' : ''}>翌日 →</button>
+          <button type="button" class="btn btn-soft btn-sm" id="btnBobRefresh" ${app.allLoading ? 'disabled' : ''}>${app.allLoading ? '↻ 更新中...' : '↻ 全58箇所更新'}</button>
+        </div>
+      </div>
+
+      <div class="day-strip">
+        ${dayWinners.map((dw, idx) => {
+          const active = idx === safeDayIdx;
+          const sub = dw.top ? `${dw.top.sum.displayScore}点 ${esc(dw.top.spot.groupLabel.slice(0, 4))}` : '-';
+          return `
+            <button type="button" class="day-chip ${active ? 'active' : ''}" data-bob-day="${idx}">
+              <div class="day-chip-date mono">${dw.f.label}(${dw.f.wd})</div>
+              <div class="day-chip-sub mono">${sub}</div>
+            </button>
+          `;
+        }).join('')}
+      </div>
+
+      <div class="bob-time-banner">
+        <span class="bob-filter-label">🕒 時間帯：</span>
+        <div class="seg-toggle" style="flex-wrap:wrap;">
+          ${timePresets.map((p) => `
+            <button type="button" class="seg-btn ${app.timeWindow === p.id ? 'active' : ''}" data-bob-tw="${p.id}">${esc(p.label)}</button>
+          `).join('')}
+        </div>
+        <div id="bobCustomTimeWrap" class="custom-time-wrap" ${app.timeWindow !== 'custom' ? 'hidden' : ''}>
+          <select id="bobCustomStart" class="field-select field-select-sm" aria-label="開始時刻">${hourOpts}</select>
+          <span class="custom-time-sep">〜</span>
+          <select id="bobCustomEnd" class="field-select field-select-sm" aria-label="終了時刻">${hourOpts}</select>
+        </div>
+      </div>
+
+      <div class="bob-filter-row">
+        <div class="bob-filter-group">
+          <span class="bob-filter-label">地形：</span>
+          <div class="seg-toggle">
+            <button type="button" class="seg-btn ${app.bobTerrain === 'all' ? 'active' : ''}" data-bob-terrain="all">すべて</button>
+            <button type="button" class="seg-btn ${app.bobTerrain === 'safe' ? 'active' : ''}" data-bob-terrain="safe">🛡 堤防・港内・河口</button>
+            <button type="button" class="seg-btn ${app.bobTerrain === 'surf' ? 'active' : ''}" data-bob-terrain="surf">🏖 サーフ</button>
+            <button type="button" class="seg-btn ${app.bobTerrain === 'rock' ? 'active' : ''}" data-bob-terrain="rock">🪨 地磯</button>
+          </div>
+        </div>
+        <div class="bob-filter-group">
+          <span class="bob-filter-label">車(久喜)：</span>
+          <div class="seg-toggle">
+            <button type="button" class="seg-btn ${app.bobDrive === 'all' ? 'active' : ''}" data-bob-drive="all">全距離</button>
+            <button type="button" class="seg-btn ${app.bobDrive === '105' ? 'active' : ''}" data-bob-drive="105">〜1h45m</button>
+            <button type="button" class="seg-btn ${app.bobDrive === '120' ? 'active' : ''}" data-bob-drive="120">〜2h</button>
+          </div>
+        </div>
+        <div class="bob-filter-group">
+          <span class="bob-filter-label">表示：</span>
+          <div class="seg-toggle">
+            <button type="button" class="seg-btn ${app.bobLimit === 10 ? 'active' : ''}" data-bob-limit="10">TOP 10</button>
+            <button type="button" class="seg-btn ${app.bobLimit === 20 ? 'active' : ''}" data-bob-limit="20">TOP 20</button>
+            <button type="button" class="seg-btn ${app.bobLimit === 99 ? 'active' : ''}" data-bob-limit="99">全件</button>
+          </div>
+        </div>
+      </div>
+
+      ${areaSummaries.length ? `
+        <div style="margin-top:12px;">
+          <div class="bob-filter-label" style="margin-bottom:6px;">
+            📊 エリア別 最高スコア比較（タップでエリア絞り込み${app.bobArea !== 'all' ? '・再タップで全エリアへ' : ''}）
+          </div>
+          <div class="bob-area-strip">
+            <button type="button" class="bob-area-chip ${app.bobArea === 'all' ? 'active' : ''}" data-bob-area="all">
+              <div class="bob-area-chip-top"><span>関東全域</span><span class="mono" style="color:var(--primary);">${rankedAllAreas.length}箇所</span></div>
+              <div class="bob-area-chip-sub">全${areaSummaries.length}エリア横断</div>
+            </button>
+            ${areaSummaries.map((item) => {
+              const active = app.bobArea === item.spot.groupKey;
+              return `
+                <button type="button" class="bob-area-chip ${active ? 'active' : ''}" data-bob-area="${esc(item.spot.groupKey)}">
+                  <div class="bob-area-chip-top">
+                    <span>${esc(item.spot.groupLabel)}</span>
+                    <span class="mono" style="color:${verdictColor(item.sum.verdict)};">${item.sum.displayScore}点</span>
+                  </div>
+                  <div class="bob-area-chip-sub">${esc(item.spot.shortName)}</div>
+                </button>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      ` : ''}
+    </div>
+
+    ${heroHtml}
+
+    ${visible.length ? `
+      <div class="card">
+        <div class="bob-summary-bar">
+          <div>
+            <h3 class="section-title" style="margin:0;">
+              🏆 関東横断ランキング TOP${visible.length}
+              <span style="font-size:13px; font-weight:600; color:var(--text-muted);">（対象 ${ranked.length}箇所 ／ ${f.label}(${f.wd}) ${esc(win.short)} ／ ${esc(getFishLabel(app.fish))}）</span>
+            </h3>
+          </div>
+          ${ranked.length > visible.length ? `<button type="button" class="btn btn-sm" id="btnBobShowMore">全${ranked.length}箇所を見る</button>` : ''}
+        </div>
+
+        <div class="rank-list">
+          ${visible.map((item, rankIdx) => {
+            const s = item.sum;
+            const sp = item.spot;
+            const rankNum = rankIdx + 1;
+            const medalCls = rankNum === 1 ? 'rank-num-gold' : rankNum === 2 ? 'rank-num-silver' : rankNum === 3 ? 'rank-num-bronze' : '';
+            const wx = weatherInfo(s.weatherCode);
+            const waveTxt = s.effWave !== null ? `${s.effWave}m (沖${s.rawWave}m)` : isW2 ? '7日前〜' : '欠損';
+            const tempTxt = s.seaTemp !== null ? `${s.seaTemp}℃` : isW2 ? '目安' : '欠損';
+            const airTxt = s.airTemp !== null ? `${wx.icon}${s.airTemp}℃(体感${s.feelsLike ?? s.airTemp}℃)` : wx.icon;
+            const mapUrl = `https://www.google.com/maps/@?api=1&map_action=map&center=${sp.lat},${sp.lon}&zoom=17&basemap=satellite`;
+            const navUrl = `https://www.google.com/maps/dir/?api=1&destination=${sp.lat},${sp.lon}`;
+            const spLogs = logsAll.filter((l) => l.spotId === sp.id);
+            const dayObj = sp.days[safeDayIdx];
+            return `
+              <article class="spot-card ${rankNum === 1 ? 'rank-1' : ''}">
+                <div class="spot-card-head">
+                  <div style="display:flex; align-items:flex-start; gap:10px;">
+                    <span class="rank-num mono ${medalCls}">${rankNum}</span>
+                    <div>
+                      <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:3px;">
+                        <span class="bob-area-badge">${esc(sp.groupLabel)}</span>
+                        ${sp.driveFromKuki ? `<span class="bob-drive-tag">🚗 ${esc(sp.driveFromKuki)}</span>` : ''}
+                      </div>
+                      <div style="font-size:15px; font-weight:800; line-height:1.3;">${esc(sp.name)}</div>
+                      <div style="font-size:12px; color:var(--text-muted); margin-top:2px;">${esc(sp.pointTypeLabel)} ・ 海向き ${esc(sp.bearingLabel)} ・ ${esc(dayObj.tideName)}</div>
+                    </div>
+                  </div>
+                  <div style="text-align:right; flex-shrink:0;">
+                    <div class="mono" style="font-size:22px; font-weight:800; line-height:1; color:${verdictColor(s.verdict)};">${s.displayScore}</div>
+                    <div style="font-size:11px; font-weight:700; color:${verdictColor(s.verdict)}; margin-top:2px;">${s.isWindowed ? `帯平均 (最大${s.peakScore})` : esc(s.label)}</div>
+                  </div>
+                </div>
+
+                ${renderSpotMiniBarsHtml(sp, safeDayIdx)}
+
+                <div class="spot-kv">
+                  <div class="kv-box">
+                    <div class="kv-label">天気・気温 / ピーク</div>
+                    <div class="kv-val mono">${esc(airTxt)} ・ ${String(s.bestHour).padStart(2, '0')}時</div>
+                  </div>
+                  <div class="kv-box">
+                    <div class="kv-label">風（実効 / 突風）</div>
+                    <div class="kv-val mono">${windArrowHtml(s.windDir, sp.castBearing, s.windRel ?? 90)} ${esc(s.windDirJa)}${s.effWind}m / ${s.windGust ?? '-'}m</div>
+                  </div>
+                  <div class="kv-box">
+                    <div class="kv-label">実効波高 / 水温</div>
+                    <div class="kv-val mono">${esc(waveTxt)} / ${esc(tempTxt)}</div>
+                  </div>
+                  <div class="kv-box">
+                    <div class="kv-label">有利条件 / 気圧</div>
+                    <div class="kv-val" style="color:var(--primary);">${s.tags.length ? esc(s.tags.join('・')) : pressureArrow(s.pressureChange3h ?? 0)}</div>
+                  </div>
+                </div>
+
+                ${sp.access ? `
+                  <div class="access-row">
+                    <span class="badge badge-tag">🅿 ${esc(sp.access.parking)}</span>
+                    <span class="badge ${sp.access.toiletWarning ? 'badge-warn' : 'badge-tag'}">🚻 ${esc(sp.access.toilet)}</span>
+                  </div>
+                ` : ''}
+
+                ${s.alerts?.length ? `<div style="font-size:12.5px; font-weight:700; color:var(--danger);">▲ ${esc(s.alerts.join(' / '))}</div>` : ''}
+                ${formatSpotRecordBadge(spLogs)}
+                <div class="spot-note">${esc(sp.regulationNote)}</div>
+
+                <div class="spot-footer">
+                  <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                    <button type="button" class="btn btn-soft btn-sm" data-bob-advice="${rankIdx}">💬 AI相談</button>
+                    <button type="button" class="btn btn-sm" data-bob-jump-group="${esc(sp.groupKey)}" data-bob-jump-spot="${esc(sp.id)}">📍 深掘り分析</button>
+                  </div>
+                  <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                    <a href="${navUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-sm">🧭 ナビ↗</a>
+                    <a href="${mapUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-sm">🛰 地図↗</a>
+                  </div>
+                </div>
+              </article>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    ` : ''}
+  `;
+
+  container.innerHTML = html;
+
+  // Bind day navigation
+  container.querySelectorAll('[data-bob-day]').forEach((btn) => {
+    btn.onclick = () => {
+      app.dayIdx = Number(btn.dataset.bobDay);
+      syncUrlParams();
+      renderAll();
+    };
+  });
+  if ($('btnBobPrevDay')) {
+    $('btnBobPrevDay').onclick = () => {
+      if (app.dayIdx > 0) {
+        app.dayIdx -= 1;
+        syncUrlParams();
+        renderAll();
+      }
+    };
+  }
+  if ($('btnBobNextDay')) {
+    $('btnBobNextDay').onclick = () => {
+      if (app.dayIdx < dates.length - 1) {
+        app.dayIdx += 1;
+        syncUrlParams();
+        renderAll();
+      }
+    };
+  }
+  if ($('btnBobRefresh')) {
+    $('btnBobRefresh').onclick = () => loadAllKantoForecast({ forceRefresh: true });
+  }
+
+  // Bind synced time window controls inside Best10 tab
+  container.querySelectorAll('[data-bob-tw]').forEach((btn) => {
+    btn.onclick = () => {
+      app.timeWindow = btn.dataset.bobTw;
+      syncUrlParams();
+      renderAll();
+    };
+  });
+  const bobStart = $('bobCustomStart');
+  const bobEnd = $('bobCustomEnd');
+  if (bobStart && bobEnd) {
+    bobStart.value = String(app.customStart);
+    bobEnd.value = String(app.customEnd);
+    bobStart.onchange = () => {
+      app.customStart = Number(bobStart.value);
+      syncUrlParams();
+      renderAll();
+    };
+    bobEnd.onchange = () => {
+      app.customEnd = Number(bobEnd.value);
+      syncUrlParams();
+      renderAll();
+    };
+  }
+
+  // Bind filters
+  container.querySelectorAll('[data-bob-terrain]').forEach((btn) => {
+    btn.onclick = () => {
+      app.bobTerrain = btn.dataset.bobTerrain;
+      renderBestOfBestTab();
+    };
+  });
+  container.querySelectorAll('[data-bob-drive]').forEach((btn) => {
+    btn.onclick = () => {
+      app.bobDrive = btn.dataset.bobDrive;
+      renderBestOfBestTab();
+    };
+  });
+  container.querySelectorAll('[data-bob-limit]').forEach((btn) => {
+    btn.onclick = () => {
+      app.bobLimit = Number(btn.dataset.bobLimit);
+      renderBestOfBestTab();
+    };
+  });
+  container.querySelectorAll('[data-bob-area]').forEach((btn) => {
+    btn.onclick = () => {
+      const target = btn.dataset.bobArea;
+      app.bobArea = (target !== 'all' && app.bobArea === target) ? 'all' : target;
+      renderBestOfBestTab();
+    };
+  });
+
+  if ($('btnBobResetFilters')) {
+    $('btnBobResetFilters').onclick = () => {
+      app.bobTerrain = 'all';
+      app.bobDrive = 'all';
+      app.bobArea = 'all';
+      renderBestOfBestTab();
+    };
+  }
+  if ($('btnBobShowMore')) {
+    $('btnBobShowMore').onclick = () => {
+      app.bobLimit = 99;
+      renderBestOfBestTab();
+    };
+  }
+
+  // Bind hero & card actions
+  if ($('btnBobTopAdvice') && top) {
+    $('btnBobTopAdvice').onclick = () => copyPrompt(
+      buildBestOfBestAdvicePrompt({ dayIdx: safeDayIdx, focusItem: top, rankedList: ranked }),
+      '💬 関東Best10 AI作戦相談プロンプト'
+    );
+  }
+  if ($('btnBobTopDetail') && top) {
+    $('btnBobTopDetail').onclick = () => jumpToSpotDetail(top.spot.groupKey, top.spot.id);
+  }
+  container.querySelectorAll('[data-bob-advice]').forEach((btn) => {
+    btn.onclick = () => {
+      const item = visible[Number(btn.dataset.bobAdvice)];
+      if (!item) return;
+      copyPrompt(
+        buildBestOfBestAdvicePrompt({ dayIdx: safeDayIdx, focusItem: item, rankedList: ranked }),
+        `💬 AI作戦相談（${item.spot.shortName}）`
+      );
+    };
+  });
+  container.querySelectorAll('[data-bob-jump-spot]').forEach((btn) => {
+    btn.onclick = () => jumpToSpotDetail(btn.dataset.bobJumpGroup, btn.dataset.bobJumpSpot);
+  });
+}
+
 function syncUrlParams() {
   const url = new URL(window.location.href);
   url.searchParams.set('group', app.groupKey);
@@ -678,8 +1341,9 @@ function syncUrlParams() {
   } else {
     url.searchParams.delete('tab');
   }
-  if (app.forecast && app.forecast.dates[app.dayIdx]) {
-    url.searchParams.set('day', app.forecast.dates[app.dayIdx]);
+  const refDates = app.tab === 'bestofbest' ? (app.allForecast?.dates || app.forecast?.dates) : app.forecast?.dates;
+  if (refDates && refDates[app.dayIdx]) {
+    url.searchParams.set('day', refDates[app.dayIdx]);
   }
   window.history.replaceState({}, '', url);
 
@@ -702,6 +1366,13 @@ function switchTab(tabName) {
     sec.hidden = !active;
   });
   syncUrlParams();
+  if (tabName === 'bestofbest') {
+    if (!app.allForecast && !app.allLoading) {
+      loadAllKantoForecast({ forceRefresh: false });
+    } else {
+      renderBestOfBestTab();
+    }
+  }
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
@@ -724,15 +1395,20 @@ function renderControls() {
 
   $('areaPills').querySelectorAll('button[data-group]').forEach((btn) => {
     btn.onclick = () => {
-      if (btn.dataset.group !== app.groupKey && !app.isLoading) {
+      if (app.isLoading) return;
+      const wasBest = app.tab === 'bestofbest';
+      if (btn.dataset.group !== app.groupKey) {
         const prevGroup = app.groupKey;
         app.groupKey = btn.dataset.group;
         app.spotFilter = 'all';
-        app.dayIdx = 0;
+        if (!wasBest) app.dayIdx = 0;
         app.checkSpotId = null;
         app.hiddenSpots.clear();
+        if (wasBest) app.tab = 'ranking';
         renderControls();
         loadForecast({ forceRefresh: false, fallbackGroup: prevGroup, applyUrlDay: false });
+      } else if (wasBest) {
+        switchTab('ranking');
       }
     };
   });
@@ -2138,6 +2814,7 @@ function openQuickLogModal(spotId) {
 function renderAll() {
   if (!app.forecast) return;
   renderControls();
+  if (app.tab === 'bestofbest' || app.allForecast) renderBestOfBestTab();
   renderCalendarTab();
   renderRankingTab();
   renderOnsiteTab();
@@ -2328,7 +3005,10 @@ async function init() {
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.onclick = () => switchTab(btn.dataset.tab);
   });
-  $('btnRefresh').onclick = () => loadForecast({ forceRefresh: true });
+  $('btnRefresh').onclick = () => {
+    if (app.tab === 'bestofbest') loadAllKantoForecast({ forceRefresh: true });
+    else loadForecast({ forceRefresh: true });
+  };
   $('btnRetryLoad').onclick = () => {
     if (!app.spotsMaster) init();
     else loadForecast({ forceRefresh: true });
@@ -2433,9 +3113,12 @@ async function init() {
   }
 
   const reqTab = params.get('tab');
-  if (['calendar', 'ranking', 'onsite', 'intel'].includes(reqTab)) app.tab = reqTab;
+  if (['bestofbest', 'calendar', 'ranking', 'onsite', 'intel'].includes(reqTab)) app.tab = reqTab;
 
   renderControls();
+  if (app.tab === 'bestofbest') {
+    loadAllKantoForecast({ forceRefresh: false });
+  }
   await loadForecast({ forceRefresh: false, applyUrlDay: true });
 }
 

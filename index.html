@@ -73,6 +73,9 @@
 
   <nav class="tabs-bar" aria-label="画面切替">
     <div class="tabs-inner">
+      <button type="button" class="tab-btn tab-btn-best" data-tab="bestofbest">
+        <span aria-hidden="true">👑</span><span>関東Best10</span>
+      </button>
       <button type="button" class="tab-btn active" data-tab="calendar">
         <span aria-hidden="true">📅</span><span>いつ行く？</span>
       </button>
@@ -97,6 +100,7 @@
       <button id="btnRetryLoad" type="button" class="btn btn-primary" hidden style="margin-top:14px;">↻ 再試行する</button>
     </div>
 
+    <section id="tab-bestofbest" class="tab-panel" hidden></section>
     <section id="tab-calendar" class="tab-panel active" hidden></section>
     <section id="tab-ranking" class="tab-panel" hidden></section>
     <section id="tab-onsite" class="tab-panel" hidden></section>

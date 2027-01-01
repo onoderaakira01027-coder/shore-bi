@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'shore-bi-v11';
+const CACHE_VERSION = 'shore-bi-v12';
 const SHELL_ASSETS = [
   './',
   './index.html',

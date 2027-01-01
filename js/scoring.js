@@ -226,27 +226,48 @@ function parseIsoHourDecimal(isoStr) {
   return Number(m[1]) + Number(m[2]) / 60;
 }
 
+function buildUpstreamRainMapFromJson(uj) {
+  const times = uj?.hourly?.time || [];
+  const prec = uj?.hourly?.precipitation || [];
+  const map = new Map();
+  for (let i = 0; i < times.length; i++) {
+    let d72 = 0;
+    for (let k = Math.max(0, i - 71); k <= i; k++) {
+      const age = i - k;
+      const w = age < 24 ? 1.0 : age < 48 ? 0.6 : 0.3;
+      d72 += Number(prec[k] ?? 0) * w;
+    }
+    map.set(times[i], Math.round(d72 * 10) / 10);
+  }
+  return map;
+}
+
 async function fetchUpstreamRainMap(upstreamCfg) {
   if (!upstreamCfg) return null;
   const uUrl = `https://api.open-meteo.com/v1/forecast?latitude=${upstreamCfg.lat.toFixed(4)}&longitude=${upstreamCfg.lon.toFixed(4)}&hourly=precipitation&timezone=Asia%2FTokyo&past_days=3&forecast_days=15`;
   try {
     const uj = await fetchJsonWithRetry(uUrl, 9000);
-    const times = uj.hourly?.time || [];
-    const prec = uj.hourly?.precipitation || [];
-    const map = new Map();
-    for (let i = 0; i < times.length; i++) {
-      let d72 = 0;
-      for (let k = Math.max(0, i - 71); k <= i; k++) {
-        const age = i - k;
-        const w = age < 24 ? 1.0 : age < 48 ? 0.6 : 0.3;
-        d72 += Number(prec[k] ?? 0) * w;
-      }
-      map.set(times[i], Math.round(d72 * 10) / 10);
-    }
-    return map;
+    return buildUpstreamRainMapFromJson(uj);
   } catch {
     return null;
   }
+}
+
+async function fetchOpenMeteoBatch(endpoint, coords, queryParams, { chunkSize = 30, timeoutMs = 15000 } = {}) {
+  if (!coords.length) return [];
+  const chunks = [];
+  for (let i = 0; i < coords.length; i += chunkSize) {
+    chunks.push(coords.slice(i, i + chunkSize));
+  }
+  const chunkResults = await Promise.all(chunks.map(async (chunk) => {
+    const lats = chunk.map((c) => c.lat.toFixed(4)).join(',');
+    const lons = chunk.map((c) => c.lon.toFixed(4)).join(',');
+    const url = `${endpoint}?latitude=${lats}&longitude=${lons}&${queryParams}`;
+    const json = await fetchJsonWithRetry(url, timeoutMs);
+    const arr = Array.isArray(json) ? json : [json];
+    return chunk.map((_, idx) => arr[idx] || null);
+  }));
+  return chunkResults.flat();
 }
 
 async function fetchSpotHours(spot, tidePort, todayDateKey, upstreamRainMap) {
@@ -260,7 +281,12 @@ async function fetchSpotHours(spot, tidePort, todayDateKey, upstreamRainMap) {
     fetchJsonWithRetry(mUrl).catch(() => null),
   ]);
 
-  const times = wj.hourly?.time || [];
+  return buildSpotHoursFromJson(spot, wj, mj, tidePort, todayDateKey, upstreamRainMap);
+}
+
+function buildSpotHoursFromJson(spot, wj, mj, tidePort, todayDateKey, upstreamRainMap) {
+  if (!wj || !wj.hourly?.time?.length) return [];
+  const times = wj.hourly.time;
   const mIdx = new Map();
   (mj?.hourly?.time || []).forEach((t, i) => mIdx.set(t, i));
 
@@ -1044,6 +1070,184 @@ export async function fetchGroupForecast(groupKey, groupConfig, { forceRefresh =
   } catch {
     // ignore quota errors
   }
+
+  return { ...payload, fromCache: false, offlineFallback: false };
+}
+
+function parseDriveMinMinutes(driveStr) {
+  if (!driveStr || typeof driveStr !== 'string') return 999;
+  const m = driveStr.match(/(\d+)h(?:(\d+)m)?/);
+  if (!m) return 999;
+  return Number(m[1]) * 60 + Number(m[2] || 0);
+}
+
+let _allGroupsMemCache = null;
+
+export async function fetchAllGroupsForecast(spotsMaster, { forceRefresh = false } = {}) {
+  const groups = spotsMaster?.groups || {};
+  const groupEntries = Object.entries(groups);
+  const todayDateKey = getTodayJstKey();
+  const allSig = groupEntries.map(([gk, g]) => `${gk}:${groupSignature(g)}`).join('||');
+
+  if (
+    !forceRefresh
+    && _allGroupsMemCache
+    && _allGroupsMemCache.sig === allSig
+    && _allGroupsMemCache.todayDateKey === todayDateKey
+    && Date.now() - _allGroupsMemCache.savedAt < CACHE_TTL_MS
+  ) {
+    return { ..._allGroupsMemCache.payload, fromCache: true, offlineFallback: false };
+  }
+
+  const flatMeta = [];
+  const upstreamEntries = [];
+  for (const [gk, g] of groupEntries) {
+    if (g.upstreamRain) upstreamEntries.push({ gk, lat: g.upstreamRain.lat, lon: g.upstreamRain.lon });
+    const groupLabel = g.shortLabel || g.title.split(' ')[0];
+    const driveMinMin = parseDriveMinMinutes(g.driveFromKuki);
+    for (const sp of (g.spots || [])) {
+      flatMeta.push({ gk, g, groupLabel, driveMinMin, sp });
+    }
+  }
+
+  const weatherParams = 'hourly=temperature_2m,apparent_temperature,wind_speed_10m,wind_gusts_10m,wind_direction_10m,pressure_msl,precipitation,cloud_cover,weather_code&daily=sunrise,sunset&wind_speed_unit=ms&timezone=Asia%2FTokyo&past_days=3&forecast_days=15';
+  const marineParams = 'hourly=wave_height,wave_direction,swell_wave_height,swell_wave_period,swell_wave_direction,sea_surface_temperature&timezone=Asia%2FTokyo&past_days=2&forecast_days=8';
+  const upstreamParams = 'hourly=precipitation&timezone=Asia%2FTokyo&past_days=3&forecast_days=15';
+
+  let wArr;
+  let mArr;
+  let uMapByGroup = new Map();
+
+  try {
+    const wCoords = flatMeta.map((m) => ({ lat: m.sp.lat, lon: m.sp.lon }));
+    const mCoords = flatMeta.map((m) => ({ lat: m.sp.marineLat ?? m.sp.lat, lon: m.sp.marineLon ?? m.sp.lon }));
+
+    const [wRes, mRes, uRes] = await Promise.all([
+      fetchOpenMeteoBatch('https://api.open-meteo.com/v1/forecast', wCoords, weatherParams, { chunkSize: 30, timeoutMs: 16000 }),
+      fetchOpenMeteoBatch('https://marine-api.open-meteo.com/v1/marine', mCoords, marineParams, { chunkSize: 30, timeoutMs: 16000 }).catch(() => flatMeta.map(() => null)),
+      upstreamEntries.length
+        ? fetchOpenMeteoBatch('https://api.open-meteo.com/v1/forecast', upstreamEntries, upstreamParams, { chunkSize: 30, timeoutMs: 12000 }).catch(() => [])
+        : Promise.resolve([]),
+    ]);
+
+    wArr = wRes;
+    mArr = mRes;
+    upstreamEntries.forEach((ue, idx) => {
+      if (uRes[idx]) uMapByGroup.set(ue.gk, buildUpstreamRainMapFromJson(uRes[idx]));
+    });
+  } catch (err) {
+    if (_allGroupsMemCache?.payload) {
+      return { ..._allGroupsMemCache.payload, fromCache: true, offlineFallback: true };
+    }
+    // Salvage any cached individual groups from localStorage when completely offline
+    const salvagedSpots = [];
+    let salvagedDates = null;
+    let salvagedFetchedAt = '';
+    for (const [gk, g] of groupEntries) {
+      try {
+        const raw = localStorage.getItem(`${CACHE_PREFIX}${gk}`);
+        if (!raw) continue;
+        const cached = JSON.parse(raw);
+        if (!cached?.payload) continue;
+        const unpacked = unpackForecastFromCache(cached.payload);
+        if (!salvagedDates && unpacked.dates?.length) {
+          salvagedDates = unpacked.dates;
+          salvagedFetchedAt = unpacked.fetchedAtJst || '';
+        }
+        const groupLabel = g.shortLabel || g.title.split(' ')[0];
+        const driveMinMin = parseDriveMinMinutes(g.driveFromKuki);
+        for (const sp of (unpacked.spots || [])) {
+          salvagedSpots.push({
+            ...sp,
+            groupKey: gk,
+            groupLabel,
+            groupTitle: g.title,
+            driveFromKuki: g.driveFromKuki || '',
+            driveMinMin,
+          });
+        }
+      } catch {
+        // ignore broken entry
+      }
+    }
+    if (salvagedSpots.length && salvagedDates) {
+      return {
+        isAllKanto: true,
+        title: '関東全域 Best of Best（オフライン一部キャッシュ）',
+        fetchedAtJst: salvagedFetchedAt,
+        dates: salvagedDates,
+        spots: salvagedSpots,
+        groupCount: new Set(salvagedSpots.map((s) => s.groupKey)).size,
+        totalGroupCount: groupEntries.length,
+        fromCache: true,
+        offlineFallback: true,
+      };
+    }
+    throw err;
+  }
+
+  const allHours = flatMeta.map((meta, idx) =>
+    buildSpotHoursFromJson(meta.sp, wArr[idx], mArr[idx], meta.g.tidePort, todayDateKey, uMapByGroup.get(meta.gk) || null)
+  );
+
+  const firstGood = allHours.find((hrs) => hrs.length > 0) || [];
+  if (!firstGood.length) {
+    throw new Error('関東全域の気象データ取得に失敗しました');
+  }
+
+  const dateSet = new Set();
+  firstGood.forEach((h) => dateSet.add(h.dateKey));
+  const dates = Array.from(dateSet).slice(0, 14);
+
+  const spots = flatMeta.map((meta, idx) => {
+    const { sp, gk, g, groupLabel, driveMinMin } = meta;
+    const hrs = allHours[idx];
+    const days = dates.map((dk) => summarizeSpotDay(sp, hrs.filter((h) => h.dateKey === dk), g.areaId, g.tidePort, dk));
+    return {
+      id: sp.id,
+      groupKey: gk,
+      groupLabel,
+      groupTitle: g.title,
+      driveFromKuki: g.driveFromKuki || '',
+      driveMinMin,
+      name: sp.name,
+      shortName: sp.shortName || sp.name,
+      lat: sp.lat,
+      lon: sp.lon,
+      pointType: sp.pointType,
+      pointTypeLabel: PT_LABELS[sp.pointType] || sp.pointType,
+      castBearing: sp.castBearing,
+      castRestricted: !!sp.castRestricted,
+      estuary: !!sp.estuary,
+      bearingLabel: BEARING_LABELS[sp.castBearing] || `${sp.castBearing}°`,
+      windShelterFactor: sp.windShelterFactor ?? 0.72,
+      waveShelterFactor: sp.waveShelterFactor ?? 1.0,
+      access: sp.access || null,
+      regulationStatus: sp.regulationStatus || 'open',
+      regulationNote: sp.regulationNote || '',
+      days,
+    };
+  });
+
+  const jstNow = new Date(Date.now() + 9 * 3600000);
+  const fetchedAtJst = `${jstNow.getUTCMonth() + 1}/${jstNow.getUTCDate()} ${String(jstNow.getUTCHours()).padStart(2, '0')}:${String(jstNow.getUTCMinutes()).padStart(2, '0')}`;
+
+  const payload = {
+    isAllKanto: true,
+    title: `関東全域 Best of Best（${groupEntries.length}エリア・全${spots.length}箇所）`,
+    fetchedAtJst,
+    dates,
+    spots,
+    groupCount: groupEntries.length,
+    totalGroupCount: groupEntries.length,
+  };
+
+  _allGroupsMemCache = {
+    savedAt: Date.now(),
+    todayDateKey,
+    sig: allSig,
+    payload,
+  };
 
   return { ...payload, fromCache: false, offlineFallback: false };
 }
